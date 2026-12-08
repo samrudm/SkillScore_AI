@@ -91,6 +91,14 @@ export const TeacherDashboardPage: React.FC<TeacherDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => onNavigateTab('attendance')}
+              className="inline-flex items-center justify-center space-x-2 px-4 py-3 rounded-2xl bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-200 text-xs font-mono font-bold transition-all border border-emerald-500/40 shadow-[0_0_15px_rgba(16,185,129,0.2)] hover:-translate-y-0.5"
+            >
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>MARK ATTENDANCE</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigateTab('syllabus-explorer')}
               className="inline-flex items-center justify-center space-x-2 px-4 py-3 rounded-2xl bg-slate-900/80 hover:bg-slate-800 text-slate-300 text-xs font-mono font-bold transition-colors border border-slate-700"
             >

@@ -289,7 +289,7 @@ export const HodDashboardPage: React.FC<HodDashboardPageProps> = ({ onNavigateTa
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex flex-wrap gap-3">
             <button
               type="button"
               onClick={handleOpenAddModal}
@@ -297,6 +297,14 @@ export const HodDashboardPage: React.FC<HodDashboardPageProps> = ({ onNavigateTa
             >
               <Plus className="w-4 h-4 font-bold" />
               <span>ADD NEW SUBJECT / COURSE</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('hod-allocations')}
+              className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-cyan-950/70 hover:bg-cyan-900/80 text-cyan-200 text-xs font-bold transition-all border border-cyan-500/40"
+            >
+              <Users className="w-4 h-4 text-cyan-400" />
+              <span>ASSIGN FACULTY &amp; SECTIONS</span>
             </button>
             <button
               type="button"

@@ -1,9 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth, RegisterData } from '../context/AuthContext';
-import { useCourse } from '../context/CourseContext';
-import { UserRole } from '../types';
-import { Sparkles, Shield, GraduationCap, Lock, Mail, User, AlertCircle, ArrowRight, Building2, Award } from 'lucide-react';
-import { ALL_SEMESTERS } from '../lib/semesterUtils';
+import { Sparkles, AlertCircle, ArrowRight, Building2 } from 'lucide-react';
 
 interface RegisterPageProps {
   onNavigateLogin: () => void;
@@ -15,17 +12,15 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   onNavigateLanding,
 }) => {
   const { register } = useAuth();
-  const { departments } = useCourse();
 
   const [formData, setFormData] = useState<RegisterData>({
     full_name: '',
     email: '',
     password: '',
     confirm_password: '',
-    role: 'student',
+    role: 'admin',
     institution: 'P.E.S. College of Engineering, Mandya',
-    department: 'Computer Science and Engineering',
-    semester: '7',
+    department: 'Academic Administration',
   });
 
   const [error, setError] = useState<string | null>(null);
@@ -80,64 +75,32 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           )}
 
           <form className="space-y-4 text-xs font-mono" onSubmit={handleSubmit}>
-            {/* Role Selector */}
-            <div>
-              <label className="font-bold uppercase tracking-wider text-slate-300 block mb-1">
-                Select Your Role
+            {/* Administrator-Only Role Badge */}
+            <div className="space-y-2">
+              <label className="font-bold uppercase tracking-wider text-slate-300 block">
+                Account Role
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, role: 'student' })}
-                  className={`p-2.5 rounded-xl border flex flex-col items-center justify-center space-y-1 transition-all ${
-                    formData.role === 'student'
-                      ? 'bg-cyan-950/80 border-cyan-400 text-cyan-300 font-bold shadow-[0_0_10px_rgba(6,182,212,0.3)]'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <GraduationCap className="w-4 h-4" />
-                  <span className="text-[11px]">Student</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, role: 'teacher' })}
-                  className={`p-2.5 rounded-xl border flex flex-col items-center justify-center space-y-1 transition-all ${
-                    formData.role === 'teacher'
-                      ? 'bg-indigo-950/80 border-indigo-400 text-indigo-300 font-bold shadow-[0_0_10px_rgba(99,102,241,0.3)]'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Shield className="w-4 h-4" />
-                  <span className="text-[11px]">Faculty</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, role: 'hod' })}
-                  className={`p-2.5 rounded-xl border flex flex-col items-center justify-center space-y-1 transition-all ${
-                    formData.role === 'hod'
-                      ? 'bg-purple-950/80 border-purple-400 text-purple-300 font-bold shadow-[0_0_10px_rgba(168,85,247,0.3)]'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Award className="w-4 h-4" />
-                  <span className="text-[11px]">HOD</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, role: 'admin' })}
-                  className={`p-2.5 rounded-xl border flex flex-col items-center justify-center space-y-1 transition-all ${
-                    formData.role === 'admin'
-                      ? 'bg-amber-950/80 border-amber-400 text-amber-300 font-bold shadow-[0_0_10px_rgba(245,158,11,0.3)]'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Building2 className="w-4 h-4" />
-                  <span className="text-[11px]">Administrator</span>
-                </button>
+              <div className="p-3 rounded-xl border bg-amber-950/60 border-amber-400/60 text-amber-200 flex items-center justify-between shadow-[0_0_12px_rgba(245,158,11,0.2)]">
+                <div className="flex items-center space-x-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                    <Building2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-amber-200">Administrator</div>
+                    <div className="text-[10px] text-amber-300/80">
+                      Master Institutional Provisioning Access
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold text-amber-300 uppercase">
+                  Admin Only
+                </span>
               </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+                Self-registration for <strong className="text-slate-200">Student</strong>,{' '}
+                <strong className="text-slate-200">Faculty</strong>, and{' '}
+                <strong className="text-slate-200">HOD</strong> is disabled. Faculty &amp; HOD credentials are generated by the Administrator, and Student credentials are generated by the Department HOD.
+              </p>
             </div>
 
             {/* Full Name */}
@@ -150,7 +113,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 required
                 value={formData.full_name}
                 onChange={(e) => setFormData({ ...formData, full_name: e.target.value })}
-                placeholder="e.g. Soundarya R V, Ragavendra Babu T M, or Anitha"
+                placeholder="e.g. Principal / Chief System Administrator"
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-700/80 rounded-lg text-cyan-200 placeholder:text-slate-600 focus:ring-1 focus:ring-cyan-400"
               />
             </div>
@@ -165,64 +128,23 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 required
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                placeholder="name@pesce.ac.in"
+                placeholder="admin@pesce.ac.in"
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-700/80 rounded-lg text-cyan-200 placeholder:text-slate-600 focus:ring-1 focus:ring-cyan-400"
               />
             </div>
 
-            {/* Institution & Department */}
-            <div className={`grid grid-cols-1 ${formData.role === 'admin' ? '' : 'md:grid-cols-2'} gap-3`}>
-              <div>
-                <label className="font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                  Institution
-                </label>
-                <input
-                  type="text"
-                  disabled
-                  value={formData.institution}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-slate-400"
-                />
-              </div>
-
-              {formData.role !== 'admin' && (
-                <div>
-                  <label className="font-bold uppercase tracking-wider text-slate-300 block mb-1">
-                    Academic Department
-                  </label>
-                  <select
-                    value={formData.department}
-                    onChange={(e) => setFormData({ ...formData, department: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700/80 rounded-lg text-cyan-200 font-semibold focus:ring-1 focus:ring-cyan-400"
-                  >
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.name} className="bg-slate-950 text-slate-100">
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+            {/* Institution */}
+            <div>
+              <label className="font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                Institution
+              </label>
+              <input
+                type="text"
+                disabled
+                value={formData.institution}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-slate-400"
+              />
             </div>
-
-            {/* Semester (if student) */}
-            {formData.role === 'student' && (
-              <div>
-                <label className="font-bold uppercase tracking-wider text-slate-300 block mb-1">
-                  Current Semester
-                </label>
-                <select
-                  value={formData.semester}
-                  onChange={(e) => setFormData({ ...formData, semester: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700/80 rounded-lg font-semibold text-cyan-200 focus:ring-1 focus:ring-cyan-400"
-                >
-                  {ALL_SEMESTERS.map((s) => (
-                    <option key={s.value} value={s.value} className="bg-slate-950 text-slate-100">
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
 
             {/* Password */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useCourse } from '../../context/CourseContext';
 import { getVirtualLabsForCourse } from '../../data/virtualLabsData';
 import { getGeneratedScenariosForCourse } from '../../lib/webScenarioFetcher';
+import { isSemesterMatch } from '../../lib/semesterUtils';
 import {
   GraduationCap,
   Sparkles,
@@ -16,6 +17,8 @@ import {
   BookOpen,
   Compass,
   Shield,
+  Users,
+  Calendar,
 } from 'lucide-react';
 
 interface StudentDashboardPageProps {
@@ -37,6 +40,8 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
     studentCompetencies,
     studentRecommendations,
     supervisedLabs,
+    facultyAllocations,
+    attendanceSessions,
   } = useCourse();
 
   const publishedChallenges = challenges.filter(
@@ -58,6 +63,34 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
   const hasEvaluatedAttempts = completedAttempts.length > 0;
   const courseLabsCount =
     getVirtualLabsForCourse(course).length + getGeneratedScenariosForCourse(course.id).length;
+
+  // Live student attendance calculation for this student's semester & section
+  const studentSection = (user?.section || 'A').toUpperCase();
+  const studentSem = user?.semester || '7';
+  const myAttendanceEntries = attendanceSessions.flatMap((sess) => {
+    if (
+      sess.department.toLowerCase() !== (user?.department || '').toLowerCase() ||
+      !isSemesterMatch(sess.semester, studentSem) ||
+      sess.section.toUpperCase() !== studentSection
+    ) {
+      return [];
+    }
+    const entry = sess.records.find(
+      (r) =>
+        r.student_id === user?.id ||
+        (user?.email && r.student_email?.toLowerCase() === user.email.toLowerCase()) ||
+        (user?.usn && r.usn && r.usn.toUpperCase() === user.usn.toUpperCase())
+    );
+    return entry ? [{ sess, status: entry.status }] : [];
+  });
+  const totalAttendanceHeld = myAttendanceEntries.length;
+  const totalAttendancePresent = myAttendanceEntries.filter(
+    (e) => e.status === 'present' || e.status === 'late'
+  ).length;
+  const attendancePct =
+    totalAttendanceHeld > 0
+      ? Math.round((totalAttendancePresent / totalAttendanceHeld) * 100)
+      : 100;
 
   const overallSkillScore =
     hasEvaluatedAttempts
@@ -218,6 +251,14 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => onNavigateTab('faculty-attendance')}
+              className="inline-flex items-center justify-center space-x-2 px-4 py-3 rounded-2xl bg-indigo-950/70 hover:bg-indigo-900/80 text-indigo-200 text-xs font-mono font-bold transition-all border border-indigo-500/40 shadow-[0_0_15px_rgba(99,102,241,0.22)] hover:-translate-y-0.5"
+            >
+              <Users className="w-4 h-4 text-indigo-400" />
+              <span>FACULTY &amp; ATTENDANCE ({facultyAllocations.length})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigateTab('practice')}
               className="inline-flex items-center justify-center space-x-2 px-4 py-3 rounded-2xl bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-300 text-xs font-mono font-bold transition-all border border-emerald-500/40 shadow-[0_0_15px_rgba(16,185,129,0.2)] hover:-translate-y-0.5"
             >
@@ -276,6 +317,47 @@ export const StudentDashboardPage: React.FC<StudentDashboardPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* Assigned Faculty & Live Attendance Strip */}
+      <div className="bg-slate-900/80 rounded-2xl border border-indigo-500/30 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-lg backdrop-blur-xl">
+        <div className="flex items-start space-x-3.5">
+          <div className="p-2.5 bg-indigo-500/20 text-indigo-300 rounded-xl border border-indigo-500/40 flex-shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono font-bold uppercase text-indigo-300">
+              <span>SEMESTER {studentSem} • SECTION {studentSection}</span>
+              {user?.usn && <span>• USN: {user.usn}</span>}
+              <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/40">
+                {totalAttendanceHeld > 0
+                  ? `LIVE ATTENDANCE: ${attendancePct}% (${totalAttendancePresent}/${totalAttendanceHeld})`
+                  : 'REAL-TIME ATTENDANCE ACTIVE'}
+              </span>
+            </div>
+            <h3 className="text-sm font-bold text-white mt-1">
+              {facultyAllocations.length > 0
+                ? `${facultyAllocations.length} Assigned Subject Teacher${facultyAllocations.length === 1 ? '' : 's'}: ${facultyAllocations
+                    .slice(0, 3)
+                    .map((a) => `${a.teacher_name} (${a.course_code})`)
+                    .join(', ')}`
+                : `Meet Your ${course.department} Faculty & View Live Subject Attendance`}
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Inspect faculty introductions, resumes, research papers, class schedules, and session-by-session attendance updates.
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('faculty-attendance')}
+          className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-400 hover:to-cyan-400 text-slate-950 font-mono font-black text-xs flex-shrink-0 shadow-[0_0_15px_rgba(99,102,241,0.3)]"
+        >
+          <Calendar className="w-4 h-4" />
+          <span>OPEN FACULTY &amp; ATTENDANCE</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
       {/* Metric Cards Row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

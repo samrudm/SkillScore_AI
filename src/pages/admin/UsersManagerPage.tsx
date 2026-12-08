@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { useCourse } from '../../context/CourseContext';
 import { dbService } from '../../lib/supabase';
 import { UserProfile, UserRole } from '../../types';
@@ -13,16 +14,41 @@ import {
   Mail,
   CheckCircle2,
   UserCheck,
+  Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 
 export const UsersManagerPage: React.FC = () => {
-  const { departments } = useCourse();
-  const [profiles] = useState<UserProfile[]>(() => dbService.getProfiles());
+  const { user: currentUser } = useAuth();
+  const { departments, allProfiles, reloadAllData } = useCourse();
+  const [profiles, setProfiles] = useState<UserProfile[]>(() =>
+    allProfiles.length > 0 ? allProfiles : dbService.getProfiles()
+  );
+
+  useEffect(() => {
+    setProfiles(allProfiles.length > 0 ? allProfiles : dbService.getProfiles());
+  }, [allProfiles]);
 
   const [search, setSearch] = useState<string>('');
   const [selectedRole, setSelectedRole] = useState<string>('all');
   const [selectedDept, setSelectedDept] = useState<string>('all');
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<UserProfile | null>(null);
+  const [notification, setNotification] = useState<string | null>(null);
+
+  const handleConfirmDelete = () => {
+    if (!confirmDeleteUser) return;
+    const deletedName = confirmDeleteUser.full_name;
+    dbService.deleteProfile(confirmDeleteUser.id);
+    setProfiles(dbService.getProfiles());
+    reloadAllData();
+    if (selectedUser?.id === confirmDeleteUser.id) {
+      setSelectedUser(null);
+    }
+    setConfirmDeleteUser(null);
+    setNotification(`Removed enrolled user "${deletedName}".`);
+    setTimeout(() => setNotification(null), 5000);
+  };
 
   const filteredProfiles = profiles.filter((p) => {
     const matchesSearch =
@@ -91,6 +117,18 @@ export const UsersManagerPage: React.FC = () => {
           Inspect, audit, and monitor all administrators, teaching faculty, and enrolled student accounts across academic departments.
         </p>
       </div>
+
+      {notification && (
+        <div className="p-3.5 rounded-2xl bg-emerald-950/80 border border-emerald-500/40 text-xs text-emerald-200 flex items-center justify-between">
+          <div className="flex items-center space-x-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+            <span>{notification}</span>
+          </div>
+          <button type="button" onClick={() => setNotification(null)} className="text-emerald-300 font-bold">
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* KPI Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
@@ -279,26 +317,51 @@ export const UsersManagerPage: React.FC = () => {
                     <td className="py-3 px-4">
                       <div className="font-semibold text-slate-300">{p.department}</div>
                       {p.semester ? (
-                        <div className="text-[11px] text-cyan-400 font-medium font-mono">Semester {p.semester}</div>
+                        <div className="text-[11px] text-cyan-400 font-medium font-mono">
+                          Semester {p.semester}
+                          {p.section ? ` • Sec ${p.section}` : ''}
+                          {p.usn ? ` • ${p.usn}` : ''}
+                        </div>
                       ) : (
-                        <div className="text-[11px] text-slate-500">Faculty / Admin</div>
+                        <div className="text-[11px] text-slate-500">
+                          {p.role === 'hod' ? 'HOD' : p.role === 'admin' ? 'System Admin' : 'Faculty'}
+                        </div>
                       )}
                     </td>
                     <td className="py-3 px-4 text-slate-400">{p.institution}</td>
                     <td className="py-3 px-4">
-                      <span className="inline-flex items-center space-x-1 text-emerald-300 bg-emerald-950/80 px-2 py-0.5 rounded-full text-[11px] font-bold border border-emerald-500/40">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                        <span>Active</span>
-                      </span>
+                      {p.credentials_released === false ? (
+                        <span className="inline-flex items-center space-x-1 text-amber-300 bg-amber-950/80 px-2 py-0.5 rounded-full text-[11px] font-bold border border-amber-500/40">
+                          <Shield className="w-3 h-3 text-amber-400" />
+                          <span>Pending HOD</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center space-x-1 text-emerald-300 bg-emerald-950/80 px-2 py-0.5 rounded-full text-[11px] font-bold border border-emerald-500/40">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                          <span>Active</span>
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedUser(p)}
-                        className="px-2.5 py-1 text-xs font-semibold text-cyan-300 hover:text-cyan-200 hover:bg-cyan-950/60 rounded-lg transition-colors border border-cyan-500/30"
-                      >
-                        Inspect
-                      </button>
+                      <div className="inline-flex items-center space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedUser(p)}
+                          className="px-2.5 py-1 text-xs font-semibold text-cyan-300 hover:text-cyan-200 hover:bg-cyan-950/60 rounded-lg transition-colors border border-cyan-500/30"
+                        >
+                          Inspect
+                        </button>
+                        <button
+                          type="button"
+                          disabled={currentUser?.id === p.id}
+                          onClick={() => setConfirmDeleteUser(p)}
+                          title={currentUser?.id === p.id ? 'Cannot delete active signed-in admin' : `Delete ${p.full_name}`}
+                          className="inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-semibold text-rose-300 hover:text-rose-200 hover:bg-rose-950/60 rounded-lg transition-colors border border-rose-500/30 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -364,6 +427,33 @@ export const UsersManagerPage: React.FC = () => {
                   <span className="text-blue-700 font-bold">Semester {selectedUser.semester}</span>
                 </div>
               )}
+              {selectedUser.designation && (
+                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500 font-medium">Designation</span>
+                  <span className="text-indigo-700 font-bold">{selectedUser.designation}</span>
+                </div>
+              )}
+              {selectedUser.qualification && (
+                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500 font-medium">Qualification</span>
+                  <span className="text-slate-800 font-semibold">{selectedUser.qualification}</span>
+                </div>
+              )}
+              {selectedUser.phone && (
+                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500 font-medium">Phone</span>
+                  <span className="text-slate-800 font-mono">{selectedUser.phone}</span>
+                </div>
+              )}
+              {selectedUser.access_password && (
+                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500 font-medium">Generated Password</span>
+                  <span className="text-emerald-700 font-mono font-bold">
+                    {selectedUser.access_password}
+                    {selectedUser.credentials_released === false ? ' (Locked until HOD)' : ''}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between py-1.5 border-b border-slate-100">
                 <span className="text-slate-500 font-medium">Enrolled Date</span>
                 <span className="text-slate-700">
@@ -378,15 +468,98 @@ export const UsersManagerPage: React.FC = () => {
                 <span className="text-slate-500 font-medium">Account ID</span>
                 <span className="text-slate-500 font-mono text-[11px]">{selectedUser.id}</span>
               </div>
+              {selectedUser.bio && (
+                <div className="pt-2 space-y-1">
+                  <span className="text-slate-500 font-medium block">Faculty Introduction</span>
+                  <p className="text-slate-700 bg-slate-50 p-2.5 rounded-xl border border-slate-100 leading-relaxed max-h-24 overflow-y-auto">
+                    {selectedUser.bio}
+                  </p>
+                </div>
+              )}
+              {(selectedUser.resume_url || (selectedUser.research_papers && selectedUser.research_papers.length > 0)) && (
+                <div className="pt-2 flex items-center justify-between gap-2 text-[11px]">
+                  {selectedUser.resume_url && (
+                    <a
+                      href={selectedUser.resume_url}
+                      download={selectedUser.resume_url.startsWith('data:') ? selectedUser.resume_filename || 'Resume.pdf' : undefined}
+                      target={selectedUser.resume_url.startsWith('data:') ? undefined : '_blank'}
+                      rel="noopener noreferrer"
+                      className="text-emerald-700 font-bold underline"
+                    >
+                      Resume: {selectedUser.resume_filename || 'View CV'}
+                    </a>
+                  )}
+                  {selectedUser.research_papers && selectedUser.research_papers.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-bold">
+                      {selectedUser.research_papers.length} Research Paper{selectedUser.research_papers.length === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="pt-2 flex justify-end">
+            <div className="pt-2 flex items-center justify-between gap-2">
+              {currentUser?.id !== selectedUser.id ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteUser(selectedUser)}
+                  className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete User</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-400">Active session account</span>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedUser(null)}
                 className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800"
               >
                 Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete User Confirmation Modal */}
+      {confirmDeleteUser && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-[0_0_40px_rgba(244,63,94,0.25)]">
+            <div className="flex items-center space-x-3 text-rose-400">
+              <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-500/40">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-white">Delete Enrolled User?</h3>
+                <p className="text-[11px] text-rose-300">This action cannot be undone.</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-1 text-xs">
+              <div className="font-bold text-white">{confirmDeleteUser.full_name}</div>
+              <div className="text-slate-400">{confirmDeleteUser.email}</div>
+              <div className="text-cyan-400 uppercase text-[11px] font-bold">
+                Role: {confirmDeleteUser.role} • {confirmDeleteUser.department}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteUser(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold shadow-[0_0_15px_rgba(244,63,94,0.4)]"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Confirm Delete</span>
               </button>
             </div>
           </div>

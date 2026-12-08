@@ -12,8 +12,12 @@ import {
   Department,
   SupervisedLab,
   SupervisedLabSubmission,
+  UserProfile,
+  FacultyAllocation,
+  ClassRosterStudent,
+  AttendanceSession,
 } from '../types';
-import { dbService } from '../lib/supabase';
+import { dbService, hydrateFromSupabase, isSupabaseConfigured } from '../lib/supabase';
 import { runMultiLayerEvaluation } from '../lib/evaluationEngine';
 import { generatePersonalizedRecommendation } from '../lib/recommendationEngine';
 import { useAuth } from './AuthContext';
@@ -34,7 +38,18 @@ interface CourseContextType {
   studentRecommendations: Recommendation[];
   supervisedLabs: SupervisedLab[];
   supervisedSubmissions: SupervisedLabSubmission[];
+  allProfiles: UserProfile[];
+  facultyAllocations: FacultyAllocation[];
+  classRoster: ClassRosterStudent[];
+  attendanceSessions: AttendanceSession[];
   reloadAllData: () => void;
+  // Faculty Allocation, Class Roster & Attendance Methods
+  saveFacultyAllocation: (allocation: FacultyAllocation) => FacultyAllocation;
+  deleteFacultyAllocation: (id: string) => boolean;
+  saveClassRosterBatch: (students: ClassRosterStudent[]) => ClassRosterStudent[];
+  deleteClassRosterStudent: (id: string) => boolean;
+  saveAttendanceSession: (session: AttendanceSession) => AttendanceSession;
+  deleteAttendanceSession: (id: string) => boolean;
   // Supervised Labs Methods
   saveSupervisedLab: (lab: SupervisedLab) => SupervisedLab;
   deleteSupervisedLab: (id: string) => boolean;
@@ -172,6 +187,14 @@ export const CourseProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [studentRecommendations, setStudentRecommendations] = useState<Recommendation[]>([]);
   const [supervisedLabs, setSupervisedLabs] = useState<SupervisedLab[]>([]);
   const [supervisedSubmissions, setSupervisedSubmissions] = useState<SupervisedLabSubmission[]>([]);
+  const [allProfiles, setAllProfiles] = useState<UserProfile[]>(dbService.getProfiles());
+  const [facultyAllocations, setFacultyAllocations] = useState<FacultyAllocation[]>(
+    dbService.getFacultyAllocations()
+  );
+  const [classRoster, setClassRoster] = useState<ClassRosterStudent[]>(dbService.getClassRoster());
+  const [attendanceSessions, setAttendanceSessions] = useState<AttendanceSession[]>(
+    dbService.getAttendanceSessions()
+  );
 
   // Update units, outcomes & challenges whenever activeCourse changes
   useEffect(() => {
@@ -261,11 +284,66 @@ export const CourseProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ? dbService.getSupervisedSubmissions(undefined, user.id)
       : [];
     setSupervisedSubmissions([...visibleSupSubs]);
+
+    // Sync Faculty Allocations, Class Rosters, Profiles, and Attendance Sessions
+    setAllProfiles([...dbService.getProfiles()]);
+
+    const allAllocations = dbService.getFacultyAllocations();
+    const scopedAllocations =
+      user?.role === 'student'
+        ? allAllocations.filter((alloc) => {
+            if (user.semester && !isSemesterMatch(alloc.semester, user.semester)) return false;
+            if (
+              (user.department || user.department_id) &&
+              !matchesDepartment(alloc.department, alloc.department_id, user.department, user.department_id, depts)
+            ) {
+              return false;
+            }
+            if (user.section && alloc.section && alloc.section.toUpperCase() !== user.section.toUpperCase()) {
+              return false;
+            }
+            return true;
+          })
+        : user?.role === 'teacher'
+        ? allAllocations.filter(
+            (alloc) =>
+              alloc.teacher_id === user.id ||
+              alloc.teacher_email.toLowerCase() === user.email.toLowerCase() ||
+              matchesDepartment(alloc.department, alloc.department_id, user.department, user.department_id, depts)
+          )
+        : user?.role === 'hod' && (user.department || user.department_id)
+        ? allAllocations.filter((alloc) =>
+            matchesDepartment(alloc.department, alloc.department_id, user.department, user.department_id, depts)
+          )
+        : allAllocations;
+    setFacultyAllocations([...scopedAllocations]);
+
+    setClassRoster([...dbService.getClassRoster()]);
+    setAttendanceSessions([...dbService.getAttendanceSessions()]);
   }, [user, activeCourse, filterCoursesForUser, filterChallengesForUser, matchesDepartment]);
 
   useEffect(() => {
     reloadAllData();
   }, [reloadAllData]);
+
+  // Hydrate live PostgreSQL state from Supabase when configured + real-time poll sync
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let isMounted = true;
+    const syncNow = () => {
+      hydrateFromSupabase().then((synced) => {
+        if (isMounted && synced) {
+          reloadAllData();
+        }
+      });
+    };
+    syncNow();
+    const interval = setInterval(syncNow, 8000);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [user?.id, reloadAllData]);
 
   // Sync across tabs/windows or local storage updates
   useEffect(() => {
@@ -483,6 +561,43 @@ export const CourseProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return saved;
   };
 
+  // Faculty Allocation, Class Roster & Attendance Methods
+  const saveFacultyAllocation = (allocation: FacultyAllocation): FacultyAllocation => {
+    const saved = dbService.saveFacultyAllocation(allocation);
+    reloadAllData();
+    return saved;
+  };
+
+  const deleteFacultyAllocation = (id: string): boolean => {
+    const ok = dbService.deleteFacultyAllocation(id);
+    reloadAllData();
+    return ok;
+  };
+
+  const saveClassRosterBatch = (students: ClassRosterStudent[]): ClassRosterStudent[] => {
+    const saved = dbService.saveClassRosterBatch(students);
+    reloadAllData();
+    return saved;
+  };
+
+  const deleteClassRosterStudent = (id: string): boolean => {
+    const ok = dbService.deleteClassRosterStudent(id);
+    reloadAllData();
+    return ok;
+  };
+
+  const saveAttendanceSession = (session: AttendanceSession): AttendanceSession => {
+    const saved = dbService.saveAttendanceSession(session);
+    reloadAllData();
+    return saved;
+  };
+
+  const deleteAttendanceSession = (id: string): boolean => {
+    const ok = dbService.deleteAttendanceSession(id);
+    reloadAllData();
+    return ok;
+  };
+
   return (
     <CourseContext.Provider
       value={{
@@ -500,7 +615,17 @@ export const CourseProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         studentRecommendations,
         supervisedLabs,
         supervisedSubmissions,
+        allProfiles,
+        facultyAllocations,
+        classRoster,
+        attendanceSessions,
         reloadAllData,
+        saveFacultyAllocation,
+        deleteFacultyAllocation,
+        saveClassRosterBatch,
+        deleteClassRosterStudent,
+        saveAttendanceSession,
+        deleteAttendanceSession,
         saveSupervisedLab,
         deleteSupervisedLab,
         toggleSupervisedLabStatus,

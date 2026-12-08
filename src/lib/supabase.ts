@@ -13,6 +13,9 @@ import {
   Department,
   SupervisedLab,
   SupervisedLabSubmission,
+  FacultyAllocation,
+  ClassRosterStudent,
+  AttendanceSession,
 } from '../types';
 import {
   PES_COURSE,
@@ -28,20 +31,557 @@ import { generateDefaultChallengesForCourse } from '../data/courseChallenges';
 import { getVirtualLabsForCourse } from '../data/virtualLabsData';
 
 // Environment credentials
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
-  supabaseAnonKey &&
-  supabaseUrl !== 'https://your-project.supabase.co' &&
-  !supabaseUrl.includes('placeholder')
+    supabaseAnonKey &&
+    supabaseUrl.startsWith('http') &&
+    !supabaseUrl.includes('your-project') &&
+    !supabaseUrl.includes('placeholder') &&
+    !supabaseAnonKey.includes('your-supabase-anon-key')
 );
 
-// Optional live Supabase client
+// Live Supabase client (null when env credentials are blank/placeholders)
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
+
+export interface SupabaseSyncStatus {
+  configured: boolean;
+  connected: boolean;
+  lastSyncedAt?: string;
+  error?: string;
+}
+
+let currentSyncStatus: SupabaseSyncStatus = {
+  configured: isSupabaseConfigured,
+  connected: false,
+};
+
+export function getSupabaseSyncStatus(): SupabaseSyncStatus {
+  return currentSyncStatus;
+}
+
+export function getSupabaseProjectHost(): string {
+  if (!supabaseUrl) return '';
+  try {
+    return new URL(supabaseUrl).host;
+  } catch {
+    return supabaseUrl;
+  }
+}
+
+export interface TableSyncStat {
+  table: string;
+  label: string;
+  localCount: number;
+  remoteCount: number;
+  pushedCount: number;
+  ok: boolean;
+  error?: string;
+}
+
+export interface DatabaseDiagnosticResult {
+  configured: boolean;
+  connected: boolean;
+  projectHost: string;
+  tables: TableSyncStat[];
+  missingTables: string[];
+  error?: string;
+}
+
+const TABLE_LABELS: Record<string, string> = {
+  departments: 'Departments',
+  profiles: 'Users (Admin / HOD / Faculty / Students)',
+  courses: 'Courses / Subjects',
+  syllabus_units: 'Syllabus Units',
+  course_outcomes: 'Course Outcomes',
+  challenges: 'Scenario Challenges',
+  challenge_attempts: 'Student Attempts',
+  student_actions: 'Process Evidence Timeline',
+  submissions: 'Submissions',
+  evaluations: 'Evaluations & Reviews',
+  student_competencies: 'Student Competencies',
+  recommendations: 'Recommendations',
+  supervised_labs: 'Supervised Labs',
+  supervised_lab_submissions: 'Supervised Lab Submissions',
+  faculty_allocations: 'HOD Faculty Allocations & Timetables',
+  class_roster_students: 'Section Class Rosters',
+  attendance_sessions: 'Real-Time Attendance Sessions',
+};
+
+function getAllLocalTableRows(): Record<string, Record<string, any>[]> {
+  const submissionsObj = getStorageItem<
+    Record<string, { submission_data: any; submitted_at: string }>
+  >(STORAGE_KEYS.SUBMISSIONS, {});
+
+  const submissionRows = Object.entries(submissionsObj).map(([attemptId, val]) => ({
+    id: attemptId,
+    attempt_id: attemptId,
+    submission_data: val?.submission_data ?? {},
+    submitted_at: val?.submitted_at || new Date().toISOString(),
+  }));
+
+  return {
+    departments: getStorageItem<Department[]>(STORAGE_KEYS.DEPARTMENTS, INITIAL_DEPARTMENTS),
+    profiles: getStorageItem<UserProfile[]>(STORAGE_KEYS.PROFILES, []),
+    courses: getStorageItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES),
+    syllabus_units: getStorageItem<SyllabusUnit[]>(STORAGE_KEYS.SYLLABUS_UNITS, SYLLABUS_UNITS),
+    course_outcomes: getStorageItem<CourseOutcome[]>(STORAGE_KEYS.COURSE_OUTCOMES, COURSE_OUTCOMES),
+    challenges: getStorageItem<Challenge[]>(STORAGE_KEYS.CHALLENGES, SEEDED_CHALLENGES),
+    challenge_attempts: getStorageItem<ChallengeAttempt[]>(STORAGE_KEYS.ATTEMPTS, []),
+    student_actions: getStorageItem<StudentAction[]>(STORAGE_KEYS.ACTIONS, []),
+    submissions: submissionRows,
+    evaluations: getStorageItem<Evaluation[]>(STORAGE_KEYS.EVALUATIONS, []),
+    student_competencies: getStorageItem<StudentCompetency[]>(STORAGE_KEYS.COMPETENCIES, []),
+    recommendations: getStorageItem<Recommendation[]>(STORAGE_KEYS.RECOMMENDATIONS, []),
+    supervised_labs: getStorageItem<SupervisedLab[]>(STORAGE_KEYS.SUPERVISED_LABS, []),
+    supervised_lab_submissions: getStorageItem<SupervisedLabSubmission[]>(
+      STORAGE_KEYS.SUPERVISED_SUBMISSIONS,
+      []
+    ),
+    faculty_allocations: getStorageItem<FacultyAllocation[]>(STORAGE_KEYS.FACULTY_ALLOCATIONS, []),
+    class_roster_students: getStorageItem<ClassRosterStudent[]>(STORAGE_KEYS.CLASS_ROSTER, []),
+    attendance_sessions: getStorageItem<AttendanceSession[]>(STORAGE_KEYS.ATTENDANCE_SESSIONS, []),
+  };
+}
+
+/**
+ * Checks connectivity and exact local vs Supabase PostgreSQL row counts for all 17 tables.
+ */
+export async function checkSupabaseDatabaseStatus(): Promise<DatabaseDiagnosticResult> {
+  const localMap = getAllLocalTableRows();
+  const tableNames = Object.keys(TABLE_LABELS);
+  const projectHost = getSupabaseProjectHost();
+
+  if (!supabase) {
+    return {
+      configured: false,
+      connected: false,
+      projectHost,
+      missingTables: [],
+      error: 'VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY is missing or using placeholder values.',
+      tables: tableNames.map((t) => ({
+        table: t,
+        label: TABLE_LABELS[t],
+        localCount: localMap[t]?.length || 0,
+        remoteCount: 0,
+        pushedCount: 0,
+        ok: false,
+        error: 'Supabase not configured',
+      })),
+    };
+  }
+
+  const results = await Promise.all(
+    tableNames.map(async (t): Promise<TableSyncStat> => {
+      const localCount = localMap[t]?.length || 0;
+      const { count, error } = await supabase
+        .from(t)
+        .select('id', { count: 'exact', head: true });
+
+      if (error) {
+        return {
+          table: t,
+          label: TABLE_LABELS[t],
+          localCount,
+          remoteCount: 0,
+          pushedCount: 0,
+          ok: false,
+          error: error.message,
+        };
+      }
+      return {
+        table: t,
+        label: TABLE_LABELS[t],
+        localCount,
+        remoteCount: count ?? 0,
+        pushedCount: 0,
+        ok: true,
+      };
+    })
+  );
+
+  const missingTables = results.filter((r) => !r.ok).map((r) => r.table);
+  const connected = results.some((r) => r.ok);
+
+  currentSyncStatus = {
+    configured: true,
+    connected,
+    lastSyncedAt: connected ? new Date().toISOString() : undefined,
+    error: missingTables.length > 0 ? `Missing or blocked tables: ${missingTables.join(', ')}` : undefined,
+  };
+
+  return {
+    configured: true,
+    connected,
+    projectHost,
+    tables: results,
+    missingTables,
+    error: currentSyncStatus.error,
+  };
+}
+
+/**
+ * Uploads ALL local repository records across all 17 tables to Supabase PostgreSQL
+ * in safe batches and refreshes remote counts.
+ */
+export async function syncAllLocalToSupabase(): Promise<DatabaseDiagnosticResult> {
+  const localMap = getAllLocalTableRows();
+  const tableNames = Object.keys(TABLE_LABELS);
+  const projectHost = getSupabaseProjectHost();
+
+  if (!supabase) {
+    return checkSupabaseDatabaseStatus();
+  }
+
+  const tableStats: TableSyncStat[] = [];
+
+  for (const t of tableNames) {
+    const rows = localMap[t] || [];
+    let pushedCount = 0;
+    let tableError: string | undefined;
+
+    if (rows.length > 0) {
+      const BATCH_SIZE = 50;
+      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+        const batch = rows.slice(i, i + BATCH_SIZE);
+        const { error } = await supabase.from(t).upsert(batch, { onConflict: 'id' });
+        if (error) {
+          tableError = error.message;
+          break;
+        }
+        pushedCount += batch.length;
+      }
+    }
+
+    const { count, error: countError } = await supabase
+      .from(t)
+      .select('id', { count: 'exact', head: true });
+
+    const finalError = tableError || countError?.message;
+    tableStats.push({
+      table: t,
+      label: TABLE_LABELS[t],
+      localCount: rows.length,
+      remoteCount: count ?? 0,
+      pushedCount,
+      ok: !finalError,
+      error: finalError,
+    });
+  }
+
+  const missingTables = tableStats.filter((r) => !r.ok).map((r) => r.table);
+  const connected = tableStats.some((r) => r.ok);
+
+  if (connected) {
+    await hydrateFromSupabase();
+  }
+
+  currentSyncStatus = {
+    configured: true,
+    connected,
+    lastSyncedAt: connected ? new Date().toISOString() : undefined,
+    error: missingTables.length > 0 ? tableStats.find((r) => !r.ok)?.error : undefined,
+  };
+
+  return {
+    configured: true,
+    connected,
+    projectHost,
+    tables: tableStats,
+    missingTables,
+    error: currentSyncStatus.error,
+  };
+}
+
+// Fire-and-forget background upsert so synchronous UI actions stay instant
+function pushToSupabase(table: string, rowOrRows: Record<string, any> | Record<string, any>[]): void {
+  if (!supabase) return;
+  const rows = Array.isArray(rowOrRows) ? rowOrRows : [rowOrRows];
+  if (rows.length === 0) return;
+
+  supabase
+    .from(table)
+    .upsert(rows, { onConflict: 'id' })
+    .then(({ error }) => {
+      if (error) {
+        console.warn(`[Supabase] Upsert to "${table}" failed:`, error.message);
+      }
+    });
+}
+
+function removeFromSupabase(table: string, id: string): void {
+  if (!supabase) return;
+  supabase
+    .from(table)
+    .delete()
+    .eq('id', id)
+    .then(({ error }) => {
+      if (error) {
+        console.warn(`[Supabase] Delete from "${table}" failed:`, error.message);
+      }
+    });
+}
+
+function removeAllFromSupabase(table: string): void {
+  if (!supabase) return;
+  supabase
+    .from(table)
+    .delete()
+    .neq('id', '')
+    .then(({ error }) => {
+      if (error) {
+        console.warn(`[Supabase] Clear "${table}" failed:`, error.message);
+      }
+    });
+}
+
+function mergeById<T extends { id: string }>(localItems: T[], remoteItems: T[]): T[] {
+  const map = new Map<string, T>();
+  localItems.forEach((item) => map.set(item.id, item));
+  remoteItems.forEach((item) => map.set(item.id, item));
+  return Array.from(map.values());
+}
+
+/**
+ * Pulls live PostgreSQL state from Supabase into the local repository cache
+ * and seeds empty curriculum tables on initial project connection.
+ */
+export async function hydrateFromSupabase(): Promise<boolean> {
+  if (!supabase) return false;
+
+  try {
+    const [
+      deptsRes,
+      coursesRes,
+      unitsRes,
+      outcomesRes,
+      challengesRes,
+      profilesRes,
+      attemptsRes,
+      actionsRes,
+      submissionsRes,
+      evaluationsRes,
+      competenciesRes,
+      recommendationsRes,
+      supLabsRes,
+      supSubsRes,
+      allocationsRes,
+      rosterRes,
+      attendanceRes,
+    ] = await Promise.all([
+      supabase.from('departments').select('*'),
+      supabase.from('courses').select('*'),
+      supabase.from('syllabus_units').select('*'),
+      supabase.from('course_outcomes').select('*'),
+      supabase.from('challenges').select('*'),
+      supabase.from('profiles').select('*'),
+      supabase.from('challenge_attempts').select('*'),
+      supabase.from('student_actions').select('*'),
+      supabase.from('submissions').select('*'),
+      supabase.from('evaluations').select('*'),
+      supabase.from('student_competencies').select('*'),
+      supabase.from('recommendations').select('*'),
+      supabase.from('supervised_labs').select('*'),
+      supabase.from('supervised_lab_submissions').select('*'),
+      supabase.from('faculty_allocations').select('*'),
+      supabase.from('class_roster_students').select('*'),
+      supabase.from('attendance_sessions').select('*'),
+    ]);
+
+    const firstError = [
+      deptsRes.error,
+      coursesRes.error,
+      profilesRes.error,
+      challengesRes.error,
+    ].find(Boolean);
+
+    if (firstError) {
+      currentSyncStatus = {
+        configured: true,
+        connected: false,
+        error: firstError.message,
+      };
+      console.warn('[Supabase] Hydration error:', firstError.message);
+      return false;
+    }
+
+    // Seed initial curriculum into Supabase if remote database is freshly created
+    if ((deptsRes.data?.length || 0) === 0) {
+      pushToSupabase('departments', getStorageItem<Department[]>(STORAGE_KEYS.DEPARTMENTS, INITIAL_DEPARTMENTS));
+    } else {
+      setStorageItem(
+        STORAGE_KEYS.DEPARTMENTS,
+        mergeById(getStorageItem<Department[]>(STORAGE_KEYS.DEPARTMENTS, []), deptsRes.data as Department[])
+      );
+    }
+
+    if ((coursesRes.data?.length || 0) === 0) {
+      pushToSupabase('courses', getStorageItem<Course[]>(STORAGE_KEYS.COURSES, INITIAL_COURSES));
+    } else {
+      setStorageItem(
+        STORAGE_KEYS.COURSES,
+        mergeById(getStorageItem<Course[]>(STORAGE_KEYS.COURSES, []), coursesRes.data as Course[])
+      );
+    }
+
+    if ((unitsRes.data?.length || 0) === 0) {
+      pushToSupabase('syllabus_units', getStorageItem<SyllabusUnit[]>(STORAGE_KEYS.SYLLABUS_UNITS, SYLLABUS_UNITS));
+    } else if (unitsRes.data) {
+      setStorageItem(
+        STORAGE_KEYS.SYLLABUS_UNITS,
+        mergeById(getStorageItem<SyllabusUnit[]>(STORAGE_KEYS.SYLLABUS_UNITS, []), unitsRes.data as SyllabusUnit[])
+      );
+    }
+
+    if ((outcomesRes.data?.length || 0) === 0) {
+      pushToSupabase('course_outcomes', getStorageItem<CourseOutcome[]>(STORAGE_KEYS.COURSE_OUTCOMES, COURSE_OUTCOMES));
+    } else if (outcomesRes.data) {
+      setStorageItem(
+        STORAGE_KEYS.COURSE_OUTCOMES,
+        mergeById(getStorageItem<CourseOutcome[]>(STORAGE_KEYS.COURSE_OUTCOMES, []), outcomesRes.data as CourseOutcome[])
+      );
+    }
+
+    if ((challengesRes.data?.length || 0) === 0) {
+      const localChallenges = getStorageItem<Challenge[]>(STORAGE_KEYS.CHALLENGES, SEEDED_CHALLENGES);
+      pushToSupabase('challenges', localChallenges.slice(0, 60));
+    } else if (challengesRes.data) {
+      setStorageItem(
+        STORAGE_KEYS.CHALLENGES,
+        mergeById(getStorageItem<Challenge[]>(STORAGE_KEYS.CHALLENGES, []), challengesRes.data as Challenge[])
+      );
+    }
+
+    if (profilesRes.data && profilesRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.PROFILES,
+        mergeById(getStorageItem<UserProfile[]>(STORAGE_KEYS.PROFILES, []), profilesRes.data as UserProfile[])
+      );
+    }
+
+    if (attemptsRes.data && attemptsRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.ATTEMPTS,
+        mergeById(getStorageItem<ChallengeAttempt[]>(STORAGE_KEYS.ATTEMPTS, []), attemptsRes.data as ChallengeAttempt[])
+      );
+    }
+
+    if (actionsRes.data && actionsRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.ACTIONS,
+        mergeById(getStorageItem<StudentAction[]>(STORAGE_KEYS.ACTIONS, []), actionsRes.data as StudentAction[])
+      );
+    }
+
+    if (submissionsRes.data && submissionsRes.data.length > 0) {
+      const localSubs = getStorageItem<Record<string, any>>(STORAGE_KEYS.SUBMISSIONS, {});
+      for (const row of submissionsRes.data as Array<{
+        attempt_id: string;
+        submission_data: any;
+        submitted_at: string;
+      }>) {
+        localSubs[row.attempt_id] = {
+          submission_data: row.submission_data,
+          submitted_at: row.submitted_at,
+        };
+      }
+      setStorageItem(STORAGE_KEYS.SUBMISSIONS, localSubs);
+    }
+
+    if (evaluationsRes.data && evaluationsRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.EVALUATIONS,
+        mergeById(getStorageItem<Evaluation[]>(STORAGE_KEYS.EVALUATIONS, []), evaluationsRes.data as Evaluation[])
+      );
+    }
+
+    if (competenciesRes.data && competenciesRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.COMPETENCIES,
+        mergeById(
+          getStorageItem<StudentCompetency[]>(STORAGE_KEYS.COMPETENCIES, []),
+          competenciesRes.data as StudentCompetency[]
+        )
+      );
+    }
+
+    if (recommendationsRes.data && recommendationsRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.RECOMMENDATIONS,
+        mergeById(
+          getStorageItem<Recommendation[]>(STORAGE_KEYS.RECOMMENDATIONS, []),
+          recommendationsRes.data as Recommendation[]
+        )
+      );
+    }
+
+    if (supLabsRes.data && supLabsRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.SUPERVISED_LABS,
+        mergeById(getStorageItem<SupervisedLab[]>(STORAGE_KEYS.SUPERVISED_LABS, []), supLabsRes.data as SupervisedLab[])
+      );
+    }
+
+    if (supSubsRes.data && supSubsRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.SUPERVISED_SUBMISSIONS,
+        mergeById(
+          getStorageItem<SupervisedLabSubmission[]>(STORAGE_KEYS.SUPERVISED_SUBMISSIONS, []),
+          supSubsRes.data as SupervisedLabSubmission[]
+        )
+      );
+    }
+
+    if (allocationsRes.data && allocationsRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.FACULTY_ALLOCATIONS,
+        mergeById(
+          getStorageItem<FacultyAllocation[]>(STORAGE_KEYS.FACULTY_ALLOCATIONS, []),
+          allocationsRes.data as FacultyAllocation[]
+        )
+      );
+    }
+
+    if (rosterRes.data && rosterRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.CLASS_ROSTER,
+        mergeById(
+          getStorageItem<ClassRosterStudent[]>(STORAGE_KEYS.CLASS_ROSTER, []),
+          rosterRes.data as ClassRosterStudent[]
+        )
+      );
+    }
+
+    if (attendanceRes.data && attendanceRes.data.length > 0) {
+      setStorageItem(
+        STORAGE_KEYS.ATTENDANCE_SESSIONS,
+        mergeById(
+          getStorageItem<AttendanceSession[]>(STORAGE_KEYS.ATTENDANCE_SESSIONS, []),
+          attendanceRes.data as AttendanceSession[]
+        )
+      );
+    }
+
+    currentSyncStatus = {
+      configured: true,
+      connected: true,
+      lastSyncedAt: new Date().toISOString(),
+    };
+    return true;
+  } catch (err: any) {
+    currentSyncStatus = {
+      configured: true,
+      connected: false,
+      error: err?.message || 'Failed to sync with Supabase',
+    };
+    console.warn('[Supabase] Sync exception:', err);
+    return false;
+  }
+}
 
 // =========================================================================
 // RESILIENT LOCAL REPOSITORY & STORAGE MANAGER
@@ -64,6 +604,9 @@ const STORAGE_KEYS = {
   CURRENT_USER: 'skillscore_current_user',
   SUPERVISED_LABS: 'skillscore_supervised_labs',
   SUPERVISED_SUBMISSIONS: 'skillscore_supervised_submissions',
+  FACULTY_ALLOCATIONS: 'skillscore_faculty_allocations',
+  CLASS_ROSTER: 'skillscore_class_roster',
+  ATTENDANCE_SESSIONS: 'skillscore_attendance_sessions',
 };
 
 function getStorageItem<T>(key: string, defaultValue: T): T {
@@ -218,12 +761,14 @@ export const dbService = {
       all.push(dept);
     }
     setStorageItem(STORAGE_KEYS.DEPARTMENTS, all);
+    pushToSupabase('departments', dept);
     return dept;
   },
 
   deleteDepartment(id: string): boolean {
     const all = this.getDepartments().filter((d) => d.id !== id);
     setStorageItem(STORAGE_KEYS.DEPARTMENTS, all);
+    removeFromSupabase('departments', id);
     return true;
   },
 
@@ -258,21 +803,25 @@ export const dbService = {
         const newUnits = generateDefaultUnitsForCourse(course);
         const allUnits = getStorageItem<SyllabusUnit[]>(STORAGE_KEYS.SYLLABUS_UNITS, SYLLABUS_UNITS);
         setStorageItem(STORAGE_KEYS.SYLLABUS_UNITS, [...allUnits, ...newUnits]);
+        pushToSupabase('syllabus_units', newUnits);
       }
       const existingOutcomes = this.getCourseOutcomes(course.id);
       if (existingOutcomes.length === 0) {
         const newOutcomes = generateDefaultOutcomesForCourse(course);
         const allOutcomes = getStorageItem<CourseOutcome[]>(STORAGE_KEYS.COURSE_OUTCOMES, COURSE_OUTCOMES);
         setStorageItem(STORAGE_KEYS.COURSE_OUTCOMES, [...allOutcomes, ...newOutcomes]);
+        pushToSupabase('course_outcomes', newOutcomes);
       }
     }
     setStorageItem(STORAGE_KEYS.COURSES, all);
+    pushToSupabase('courses', course);
     return course;
   },
 
   deleteCourse(id: string): boolean {
     const all = this.getCourses().filter((c) => c.id !== id);
     setStorageItem(STORAGE_KEYS.COURSES, all);
+    removeFromSupabase('courses', id);
     return true;
   },
 
@@ -300,6 +849,7 @@ export const dbService = {
       all.push(unit);
     }
     setStorageItem(STORAGE_KEYS.SYLLABUS_UNITS, all);
+    pushToSupabase('syllabus_units', unit);
     return unit;
   },
 
@@ -324,6 +874,7 @@ export const dbService = {
       all.push(co);
     }
     setStorageItem(STORAGE_KEYS.COURSE_OUTCOMES, all);
+    pushToSupabase('course_outcomes', co);
     return co;
   },
 
@@ -495,19 +1046,25 @@ export const dbService = {
   saveChallenge(challenge: Challenge): Challenge {
     const all = this.getChallenges(false);
     const index = all.findIndex((c) => c.id === challenge.id);
+    const toSave =
+      index >= 0
+        ? { ...challenge, updated_at: new Date().toISOString() }
+        : challenge;
     if (index >= 0) {
-      all[index] = { ...challenge, updated_at: new Date().toISOString() };
+      all[index] = toSave;
     } else {
-      all.unshift(challenge);
+      all.unshift(toSave);
     }
     setStorageItem(STORAGE_KEYS.CHALLENGES, all);
-    return challenge;
+    pushToSupabase('challenges', toSave);
+    return toSave;
   },
 
   deleteChallenge(id: string): boolean {
     const all = this.getChallenges(false);
     const filtered = all.filter((c) => c.id !== id);
     setStorageItem(STORAGE_KEYS.CHALLENGES, filtered);
+    removeFromSupabase('challenges', id);
     return true;
   },
 
@@ -533,6 +1090,7 @@ export const dbService = {
     };
     attempts.unshift(newAttempt);
     setStorageItem(STORAGE_KEYS.ATTEMPTS, attempts);
+    pushToSupabase('challenge_attempts', newAttempt);
 
     // Log initial action
     this.logAction(newAttempt.id, 'Opened scenario', {
@@ -563,6 +1121,7 @@ export const dbService = {
     if (index >= 0) {
       attempts[index] = attempt;
       setStorageItem(STORAGE_KEYS.ATTEMPTS, attempts);
+      pushToSupabase('challenge_attempts', attempt);
     }
     return attempt;
   },
@@ -579,6 +1138,7 @@ export const dbService = {
     };
     actions.push(newAction);
     setStorageItem(STORAGE_KEYS.ACTIONS, actions);
+    pushToSupabase('student_actions', newAction);
     return newAction;
   },
 
@@ -592,11 +1152,18 @@ export const dbService = {
   // Submissions
   saveSubmission(attemptId: string, submissionData: any) {
     const submissions = getStorageItem<Record<string, any>>(STORAGE_KEYS.SUBMISSIONS, {});
+    const submittedAt = new Date().toISOString();
     submissions[attemptId] = {
       submission_data: submissionData,
-      submitted_at: new Date().toISOString(),
+      submitted_at: submittedAt,
     };
     setStorageItem(STORAGE_KEYS.SUBMISSIONS, submissions);
+    pushToSupabase('submissions', {
+      id: attemptId,
+      attempt_id: attemptId,
+      submission_data: submissionData,
+      submitted_at: submittedAt,
+    });
   },
 
   getSubmission(attemptId: string): any {
@@ -614,6 +1181,7 @@ export const dbService = {
       evaluations.unshift(evaluation);
     }
     setStorageItem(STORAGE_KEYS.EVALUATIONS, evaluations);
+    pushToSupabase('evaluations', evaluation);
 
     // Also update attempt final_score and status
     const attempt = this.getAttemptById(evaluation.attempt_id);
@@ -644,17 +1212,19 @@ export const dbService = {
   updateStudentCompetency(studentId: string, competencyName: string, score: number) {
     const comps = getStorageItem<StudentCompetency[]>(STORAGE_KEYS.COMPETENCIES, []);
     const index = comps.findIndex((c) => c.student_id === studentId && c.competency === competencyName);
+    let savedComp: StudentCompetency;
     if (index >= 0) {
       const existing = comps[index];
       const newScore = Math.round((existing.score * existing.evidence_count + score) / (existing.evidence_count + 1));
-      comps[index] = {
+      savedComp = {
         ...existing,
         score: newScore,
         evidence_count: existing.evidence_count + 1,
         updated_at: new Date().toISOString(),
       };
+      comps[index] = savedComp;
     } else {
-      comps.push({
+      savedComp = {
         id: `comp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         student_id: studentId,
         course_id: PES_COURSE.id,
@@ -662,9 +1232,11 @@ export const dbService = {
         score,
         evidence_count: 1,
         updated_at: new Date().toISOString(),
-      });
+      };
+      comps.push(savedComp);
     }
     setStorageItem(STORAGE_KEYS.COMPETENCIES, comps);
+    pushToSupabase('student_competencies', savedComp);
   },
 
   // Recommendations
@@ -678,6 +1250,7 @@ export const dbService = {
     const filtered = recs.filter((r) => !(r.student_id === rec.student_id && r.challenge_id === rec.challenge_id));
     filtered.unshift(rec);
     setStorageItem(STORAGE_KEYS.RECOMMENDATIONS, filtered);
+    pushToSupabase('recommendations', rec);
     return rec;
   },
 
@@ -695,17 +1268,20 @@ export const dbService = {
       profiles.push(profile);
     }
     setStorageItem(STORAGE_KEYS.PROFILES, profiles);
+    pushToSupabase('profiles', profile);
     return profile;
   },
 
   deleteProfile(id: string): boolean {
     const profiles = this.getProfiles().filter((p) => p.id !== id);
     setStorageItem(STORAGE_KEYS.PROFILES, profiles);
+    removeFromSupabase('profiles', id);
     return true;
   },
 
   deleteAllProfiles(): void {
     setStorageItem(STORAGE_KEYS.PROFILES, []);
+    removeAllFromSupabase('profiles');
   },
 
   // Supervised Labs (Faculty-Assigned Controlled Environment Tests)
@@ -726,6 +1302,7 @@ export const dbService = {
       all.unshift(lab);
     }
     setStorageItem(STORAGE_KEYS.SUPERVISED_LABS, all);
+    pushToSupabase('supervised_labs', lab);
     return lab;
   },
 
@@ -734,6 +1311,7 @@ export const dbService = {
       (l) => l.id !== id
     );
     setStorageItem(STORAGE_KEYS.SUPERVISED_LABS, filtered);
+    removeFromSupabase('supervised_labs', id);
     return true;
   },
 
@@ -753,7 +1331,85 @@ export const dbService = {
       all.unshift(sub);
     }
     setStorageItem(STORAGE_KEYS.SUPERVISED_SUBMISSIONS, all);
+    pushToSupabase('supervised_lab_submissions', sub);
     return sub;
+  },
+
+  // Faculty Subject & Section Allocations (Assigned by HOD)
+  getFacultyAllocations(): FacultyAllocation[] {
+    return getStorageItem<FacultyAllocation[]>(STORAGE_KEYS.FACULTY_ALLOCATIONS, []);
+  },
+
+  saveFacultyAllocation(allocation: FacultyAllocation): FacultyAllocation {
+    const all = this.getFacultyAllocations();
+    const idx = all.findIndex((a) => a.id === allocation.id);
+    if (idx >= 0) {
+      all[idx] = allocation;
+    } else {
+      all.unshift(allocation);
+    }
+    setStorageItem(STORAGE_KEYS.FACULTY_ALLOCATIONS, all);
+    pushToSupabase('faculty_allocations', allocation);
+    return allocation;
+  },
+
+  deleteFacultyAllocation(id: string): boolean {
+    const filtered = this.getFacultyAllocations().filter((a) => a.id !== id);
+    setStorageItem(STORAGE_KEYS.FACULTY_ALLOCATIONS, filtered);
+    removeFromSupabase('faculty_allocations', id);
+    return true;
+  },
+
+  // Class Roster Students (Supports 70+ students per section A, B, C)
+  getClassRoster(): ClassRosterStudent[] {
+    return getStorageItem<ClassRosterStudent[]>(STORAGE_KEYS.CLASS_ROSTER, []);
+  },
+
+  saveClassRosterBatch(students: ClassRosterStudent[]): ClassRosterStudent[] {
+    const all = this.getClassRoster();
+    const map = new Map<string, ClassRosterStudent>();
+    all.forEach((s) => map.set(s.id, s));
+    students.forEach((s) => map.set(s.id, s));
+    const merged = Array.from(map.values());
+    setStorageItem(STORAGE_KEYS.CLASS_ROSTER, merged);
+    pushToSupabase('class_roster_students', students);
+    return merged;
+  },
+
+  deleteClassRosterStudent(id: string): boolean {
+    const filtered = this.getClassRoster().filter((s) => s.id !== id);
+    setStorageItem(STORAGE_KEYS.CLASS_ROSTER, filtered);
+    removeFromSupabase('class_roster_students', id);
+    return true;
+  },
+
+  // Real-Time Attendance Sessions
+  getAttendanceSessions(): AttendanceSession[] {
+    return getStorageItem<AttendanceSession[]>(STORAGE_KEYS.ATTENDANCE_SESSIONS, []);
+  },
+
+  saveAttendanceSession(session: AttendanceSession): AttendanceSession {
+    const all = this.getAttendanceSessions();
+    const toSave: AttendanceSession = {
+      ...session,
+      updated_at: new Date().toISOString(),
+    };
+    const idx = all.findIndex((s) => s.id === session.id);
+    if (idx >= 0) {
+      all[idx] = toSave;
+    } else {
+      all.unshift(toSave);
+    }
+    setStorageItem(STORAGE_KEYS.ATTENDANCE_SESSIONS, all);
+    pushToSupabase('attendance_sessions', toSave);
+    return toSave;
+  },
+
+  deleteAttendanceSession(id: string): boolean {
+    const filtered = this.getAttendanceSessions().filter((s) => s.id !== id);
+    setStorageItem(STORAGE_KEYS.ATTENDANCE_SESSIONS, filtered);
+    removeFromSupabase('attendance_sessions', id);
+    return true;
   },
 };
 

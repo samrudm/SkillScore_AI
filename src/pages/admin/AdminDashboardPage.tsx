@@ -14,6 +14,7 @@ import {
   TrendingUp,
   Layers,
   Award,
+  Database,
 } from 'lucide-react';
 
 interface AdminDashboardPageProps {
@@ -53,14 +54,30 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admin-staff')}
+              className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 text-xs font-mono font-bold transition-all shadow-[0_0_15px_rgba(245,158,11,0.4)]"
+            >
+              <Shield className="w-4 h-4" />
+              <span>STAFF &amp; HOD PROVISIONING</span>
+            </button>
             <button
               type="button"
               onClick={onOpenAddDeptModal}
-              className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 text-xs font-mono font-bold transition-all shadow-[0_0_15px_rgba(245,158,11,0.4)]"
+              className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-mono font-bold transition-all border border-amber-500/40"
             >
               <Plus className="w-4 h-4" />
               <span>ADD DEPARTMENT</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admin-database')}
+              className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-300 text-xs font-mono font-bold transition-all border border-emerald-500/40"
+            >
+              <Database className="w-4 h-4 text-emerald-400" />
+              <span>DATABASE SYNC</span>
             </button>
             <button
               type="button"

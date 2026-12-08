@@ -22,6 +22,8 @@ import {
   FlaskConical,
   Activity,
   Radio,
+  Calendar,
+  Database,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -36,8 +38,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
   const adminNavItems = [
     { id: 'admin-dashboard', label: 'Admin Dashboard', icon: LayoutDashboard, tag: 'SYS' },
     { id: 'admin-departments', label: 'Departments', icon: Building2, tag: 'DEP' },
+    { id: 'admin-staff', label: 'Staff & HOD Provisioning', icon: Shield, tag: 'STF' },
     { id: 'admin-courses', label: 'Curricular Catalog', icon: BookOpen, tag: 'CUR' },
     { id: 'admin-users', label: 'Enrolled Users', icon: Users, tag: 'USR' },
+    { id: 'admin-database', label: 'Database & Cloud Sync', icon: Database, tag: 'SQL' },
     { id: 'class-analytics', label: 'Institutional Analytics', icon: BarChart3, tag: 'DAT' },
     { id: 'profile', label: 'Profile', icon: User, tag: 'ID' },
   ];
@@ -45,6 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
   const hodNavItems = [
     { id: 'hod-dashboard', label: 'HOD Dashboard', icon: LayoutDashboard, tag: 'HOD' },
     { id: 'hod-courses', label: 'Curriculum & Courses', icon: BookOpen, tag: 'CRS' },
+    { id: 'hod-allocations', label: 'Faculty & Sections', icon: Calendar, tag: 'ALC' },
     { id: 'challenge-library', label: 'Faculty Challenges', icon: FolderKanban, tag: 'LIB' },
     { id: 'student-attempts', label: 'Student Attempts', icon: Users, tag: 'ATT' },
     { id: 'evaluation', label: 'Evaluation & Review', icon: FileCheck2, tag: 'EVL' },
@@ -55,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
   const teacherNavItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, tag: 'CMD' },
     { id: 'my-course', label: 'My Course', icon: BookOpen, tag: 'CRS' },
+    { id: 'attendance', label: 'Class Attendance', icon: Calendar, tag: 'ATD' },
     { id: 'syllabus-explorer', label: 'Syllabus Explorer', icon: Compass, tag: 'SYL' },
     { id: 'generate-assessments', label: 'Generate Assessments', icon: Sparkles, tag: 'GEN' },
     { id: 'supervised-labs', label: 'Supervised Labs', icon: Shield, tag: 'SUP' },
@@ -67,6 +73,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
 
   const studentNavItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, tag: 'DSH' },
+    { id: 'faculty-attendance', label: 'Faculty & Attendance', icon: Calendar, tag: 'F&A' },
     { id: 'scenario-learning', label: 'Scenario-Based Learning', icon: Compass, tag: 'SBL' },
     { id: 'supervised-labs', label: 'Supervised Labs', icon: Shield, tag: 'SUP' },
     { id: 'practice', label: 'Practice Mode', icon: Zap, tag: 'PRC' },

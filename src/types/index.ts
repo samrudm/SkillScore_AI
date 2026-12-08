@@ -10,6 +10,26 @@ export interface Department {
   created_at: string;
 }
 
+export interface ResearchPaper {
+  id: string;
+  title: string;
+  journal_or_conference: string;
+  year: string;
+  doi_or_url?: string;
+  co_authors?: string;
+  abstract_summary?: string;
+  file_name?: string;
+  file_url?: string;
+}
+
+export interface FacultyAcademicLinks {
+  google_scholar?: string;
+  orcid?: string;
+  linkedin?: string;
+  github?: string;
+  personal_website?: string;
+}
+
 export interface UserProfile {
   id: string;
   auth_user_id: string;
@@ -20,6 +40,25 @@ export interface UserProfile {
   department: string;
   department_id?: string;
   semester?: string;
+  section?: string;
+  usn?: string;
+  phone?: string;
+  personal_email?: string;
+  access_password?: string;
+  provisioned_by_hod?: boolean;
+  provisioned_by_admin?: boolean;
+  credentials_released?: boolean;
+  designation?: string;
+  qualification?: string;
+  experience_years?: number;
+  office_location?: string;
+  bio?: string;
+  specialization?: string[];
+  resume_filename?: string;
+  resume_url?: string;
+  resume_summary?: string;
+  research_papers?: ResearchPaper[];
+  academic_links?: FacultyAcademicLinks;
   created_at: string;
 }
 
@@ -303,5 +342,75 @@ export interface SupervisedLabSubmission {
   time_spent_seconds: number;
   evaluation?: Evaluation;
   submitted_at: string;
+}
+
+export type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
+
+export interface TimetableSlot {
+  day: DayOfWeek;
+  start_time: string;
+  end_time: string;
+  room?: string;
+}
+
+export interface FacultyAllocation {
+  id: string;
+  course_id: string;
+  course_code: string;
+  course_name: string;
+  department: string;
+  department_id?: string;
+  semester: string;
+  section: string;
+  teacher_id: string;
+  teacher_name: string;
+  teacher_email: string;
+  timetable: TimetableSlot[];
+  academic_year?: string;
+  assigned_by: string;
+  created_at: string;
+}
+
+export interface ClassRosterStudent {
+  id: string;
+  department: string;
+  department_id?: string;
+  semester: string;
+  section: string;
+  usn: string;
+  full_name: string;
+  email?: string;
+  profile_id?: string;
+  created_at: string;
+}
+
+export type AttendanceStatus = 'present' | 'absent' | 'late';
+
+export interface AttendanceEntry {
+  student_id: string;
+  usn?: string;
+  student_name: string;
+  student_email?: string;
+  status: AttendanceStatus;
+}
+
+export interface AttendanceSession {
+  id: string;
+  allocation_id: string;
+  course_id: string;
+  course_code: string;
+  course_name: string;
+  department: string;
+  semester: string;
+  section: string;
+  teacher_id: string;
+  teacher_name: string;
+  session_date: string;
+  day_of_week: DayOfWeek | string;
+  time_slot: string;
+  topic_covered?: string;
+  records: AttendanceEntry[];
+  created_at: string;
+  updated_at?: string;
 }
 

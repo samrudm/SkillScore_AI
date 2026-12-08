@@ -13,9 +13,12 @@ import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { DepartmentsManagerPage } from './pages/admin/DepartmentsManagerPage';
 import { CoursesManagerPage } from './pages/admin/CoursesManagerPage';
 import { UsersManagerPage } from './pages/admin/UsersManagerPage';
+import { AdminStaffProvisioningPage } from './pages/admin/AdminStaffProvisioningPage';
+import { DatabaseSyncPage } from './pages/admin/DatabaseSyncPage';
 
 // HOD Pages
 import { HodDashboardPage } from './pages/hod/HodDashboardPage';
+import { HodAllocationsPage } from './pages/hod/HodAllocationsPage';
 
 // Teacher Pages
 import { TeacherDashboardPage } from './pages/teacher/TeacherDashboardPage';
@@ -26,6 +29,7 @@ import { StudentAttemptsPage } from './pages/teacher/StudentAttemptsPage';
 import { EvaluationPage } from './pages/teacher/EvaluationPage';
 import { ClassAnalyticsPage } from './pages/teacher/ClassAnalyticsPage';
 import { SupervisedLabsManagerPage } from './pages/teacher/SupervisedLabsManagerPage';
+import { AttendanceManagerPage } from './pages/teacher/AttendanceManagerPage';
 
 // Student Pages
 import { StudentDashboardPage } from './pages/student/StudentDashboardPage';
@@ -35,6 +39,7 @@ import { MyResultsPage } from './pages/student/MyResultsPage';
 import { SkillProfilePage } from './pages/student/SkillProfilePage';
 import { RecommendationsPage } from './pages/student/RecommendationsPage';
 import { SupervisedLabsStudentPage } from './pages/student/SupervisedLabsStudentPage';
+import { StudentFacultyAttendancePage } from './pages/student/StudentFacultyAttendancePage';
 import { ProfilePage } from './pages/ProfilePage';
 import { VirtualLabsPage } from './pages/VirtualLabsPage';
 
@@ -147,8 +152,10 @@ const AppContent: React.FC = () => {
                   onSelectDepartmentForCourses={() => handleSelectTab('admin-courses')}
                 />
               )}
+              {activeTab === 'admin-staff' && <AdminStaffProvisioningPage />}
               {activeTab === 'admin-courses' && <CoursesManagerPage />}
               {activeTab === 'admin-users' && <UsersManagerPage />}
+              {activeTab === 'admin-database' && <DatabaseSyncPage />}
               {activeTab === 'class-analytics' && <ClassAnalyticsPage />}
               {activeTab === 'profile' && <ProfilePage />}
             </>
@@ -163,6 +170,7 @@ const AppContent: React.FC = () => {
                 />
               )}
               {activeTab === 'hod-courses' && <CoursesManagerPage isHodView={true} />}
+              {activeTab === 'hod-allocations' && <HodAllocationsPage />}
               {activeTab === 'challenge-library' && <ChallengeLibraryPage />}
               {activeTab === 'student-attempts' && (
                 <StudentAttemptsPage
@@ -196,6 +204,7 @@ const AppContent: React.FC = () => {
                 />
               )}
               {activeTab === 'my-course' && <CourseOverviewPage />}
+              {activeTab === 'attendance' && <AttendanceManagerPage />}
               {activeTab === 'syllabus-explorer' && <SyllabusExplorerPage />}
               {(activeTab === 'generate-assessments' || activeTab === 'generate-challenge') && (
                 <SyllabusExplorerPage autoOpenGenerator={true} />
@@ -232,6 +241,7 @@ const AppContent: React.FC = () => {
                   }}
                 />
               )}
+              {activeTab === 'faculty-attendance' && <StudentFacultyAttendancePage />}
               {(activeTab === 'scenario-learning' || activeTab === 'virtual-labs') && (
                 <VirtualLabsPage
                   onLaunchLab={(challengeId, mode) => {

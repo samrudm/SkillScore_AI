@@ -125,14 +125,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </button>
           </form>
 
+          <div className="p-3 rounded-xl bg-cyan-950/30 border border-cyan-500/20 text-[11px] text-cyan-200/90 text-center space-y-1">
+            <div>
+              <strong className="text-cyan-300">Faculty &amp; HOD:</strong> sign in with credentials issued by the Administrator.
+            </div>
+            <div>
+              <strong className="text-cyan-300">Students:</strong> sign in with credentials issued by your Department HOD.
+            </div>
+          </div>
+
           <div className="text-center text-xs text-slate-400 font-mono">
-            Don&apos;t have an account yet?{' '}
+            Administrator setup?{' '}
             <button
               type="button"
               onClick={onNavigateRegister}
               className="font-bold text-cyan-400 hover:text-cyan-300"
             >
-              Register credentials
+              Register Admin credentials
             </button>
           </div>
         </div>

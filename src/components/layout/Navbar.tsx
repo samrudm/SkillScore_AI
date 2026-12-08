@@ -13,6 +13,7 @@ import {
   Award,
 } from 'lucide-react';
 import { isSemesterMatch } from '../../lib/semesterUtils';
+import { isSupabaseConfigured } from '../../lib/supabase';
 
 interface NavbarProps {
   onToggleSidebar?: () => void;
@@ -48,6 +49,10 @@ export const Navbar: React.FC<NavbarProps> = () => {
               </div>
               <p className="text-[10px] text-slate-400 font-mono hidden sm:flex items-center space-x-1.5 mt-0.5">
                 <span className="text-cyan-400 font-bold">SYS:ONLINE</span>
+                <span>•</span>
+                <span className={isSupabaseConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400'}>
+                  {isSupabaseConfigured ? 'DB:SUPABASE' : 'DB:LOCAL'}
+                </span>
                 <span>•</span>
                 <span className="text-slate-400 truncate">PESCE Mandya Telemetry Core</span>
               </p>
