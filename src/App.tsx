@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CourseProvider } from './context/CourseContext';
 import { Navbar } from './components/layout/Navbar';
@@ -45,13 +45,24 @@ import { VirtualLabsPage } from './pages/VirtualLabsPage';
 
 // Main App Inner Router
 const AppContent: React.FC = () => {
-  const { user, role, isAuthenticated } = useAuth();
+  const { user, role, isAuthenticated, authLoading, isPasswordRecovery, clearPasswordRecovery } = useAuth();
 
   // Navigation states for unauthenticated users
   const [authView, setAuthView] = useState<'landing' | 'login' | 'register' | 'forgot-password'>('landing');
 
   // Navigation states for authenticated users
   const [activeTab, setActiveTab] = useState<string>('dashboard');
+
+  // Reset active tab when authenticated user's DB role changes
+  useEffect(() => {
+    if (role === 'admin') {
+      setActiveTab('admin-dashboard');
+    } else if (role === 'hod') {
+      setActiveTab('hod-dashboard');
+    } else {
+      setActiveTab('dashboard');
+    }
+  }, [role]);
 
   // Active challenge session in progress
   const [activeWorkspaceParams, setActiveWorkspaceParams] = useState<{
@@ -66,8 +77,36 @@ const AppContent: React.FC = () => {
     setActiveTab(newTab);
   };
 
-  // 1. Unauthenticated views
-  if (!isAuthenticated || !user) {
+  // 0. Session verification loading state (prevents flash or unverified access during refresh)
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#030712] text-slate-200 flex items-center justify-center font-mono text-xs">
+        <div className="cyber-glass px-6 py-4 rounded-2xl border border-cyan-500/30 flex items-center space-x-3">
+          <div className="w-3 h-3 rounded-full bg-cyan-400 animate-ping" />
+          <span className="font-bold tracking-wider uppercase text-cyan-300">
+            Verifying Supabase Authentication Session...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  // 0.5 Password Recovery screen from Supabase Auth email link
+  if (isPasswordRecovery) {
+    return (
+      <ForgotPasswordPage
+        initialMode="update_password"
+        onRecoveryComplete={clearPasswordRecovery}
+        onNavigateLogin={() => {
+          clearPasswordRecovery();
+          setAuthView('login');
+        }}
+      />
+    );
+  }
+
+  // 1. Unauthenticated views (strictly guard all dashboards behind Supabase Auth + verified DB profile)
+  if (!isAuthenticated || !user || !role) {
     if (authView === 'login') {
       return (
         <LoginPage

@@ -1,7 +1,11 @@
 import React, { useState, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useCourse } from '../../context/CourseContext';
-import { dbService } from '../../lib/supabase';
+import {
+  dbService,
+  hydrateFromSupabase,
+  invokeAdminProvisionEdgeFunction,
+} from '../../lib/supabase';
 import { isSemesterMatch, formatSemesterLabel } from '../../lib/semesterUtils';
 import {
   ParsedStudentRow,
@@ -15,6 +19,7 @@ import {
   ClassRosterStudent,
   DayOfWeek,
   FacultyAllocation,
+  OneTimeCredentialRecord,
   TimetableSlot,
   UserProfile,
 } from '../../types';
@@ -135,6 +140,8 @@ export const HodAllocationsPage: React.FC = () => {
   const [rawPasteText, setRawPasteText] = useState<string>('');
   const [preferUploadedEmail, setPreferUploadedEmail] = useState<boolean>(false);
   const [stagedRows, setStagedRows] = useState<ParsedStudentRow[]>([]);
+  const [oneTimeStudentCredentials, setOneTimeStudentCredentials] = useState<OneTimeCredentialRecord[]>([]);
+  const [isProvisioning, setIsProvisioning] = useState<boolean>(false);
   const [showPasswords, setShowPasswords] = useState<boolean>(true);
   const [showStaffDirectory, setShowStaffDirectory] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -283,6 +290,9 @@ export const HodAllocationsPage: React.FC = () => {
     });
     registeredSectionStudents.forEach((p) => {
       const key = (p.usn || p.email).toUpperCase();
+      const oneTime = oneTimeStudentCredentials.find(
+        (c) => c.id === p.id || c.email.toLowerCase() === p.email.toLowerCase()
+      );
       map.set(key, {
         id: p.id,
         profileId: p.id,
@@ -291,7 +301,7 @@ export const HodAllocationsPage: React.FC = () => {
         email: p.email,
         personalEmail: p.personal_email,
         phone: p.phone,
-        password: p.access_password,
+        password: oneTime?.temporary_password,
         isRegistered: true,
       });
     });
@@ -355,60 +365,61 @@ export const HodAllocationsPage: React.FC = () => {
     );
   };
 
-  const handleEnrollStagedStudents = () => {
+  const handleEnrollStagedStudents = async () => {
     if (stagedRows.length === 0) return;
+    setErrorMsg(null);
+    setIsProvisioning(true);
 
-    const rosterBatch: ClassRosterStudent[] = [];
-    stagedRows.forEach((row) => {
-      const loginEmail = row.generated_email.trim().toLowerCase();
-      if (!loginEmail || !row.full_name.trim()) return;
+    const payloadStudents = stagedRows
+      .filter((r) => r.generated_email.trim() && r.full_name.trim() && r.generated_password.trim())
+      .map((r) => ({
+        full_name: r.full_name.trim(),
+        email: r.generated_email.trim().toLowerCase(),
+        password: r.generated_password.trim(),
+        usn: r.usn.trim().toUpperCase(),
+        phone: r.phone.trim(),
+        personal_email: r.personal_email.trim().toLowerCase(),
+      }));
 
-      const existing = allProfiles.find((p) => p.email.toLowerCase() === loginEmail);
-      const profileId =
-        existing?.id || `user-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-      const studentProfile: UserProfile = {
-        id: profileId,
-        auth_user_id: existing?.auth_user_id || `hod-auth-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
-        full_name: row.full_name.trim(),
-        email: loginEmail,
-        role: 'student',
-        institution: 'P.E.S. College of Engineering, Mandya',
-        department: hodDeptName,
-        department_id: hodDeptId,
-        semester: rosterSemester,
-        section: rosterSection.toUpperCase(),
-        usn: row.usn.trim().toUpperCase(),
-        phone: row.phone.trim() || undefined,
-        personal_email: row.personal_email.trim().toLowerCase() || undefined,
-        access_password: row.generated_password.trim(),
-        provisioned_by_hod: true,
-        created_at: existing?.created_at || new Date().toISOString(),
-      };
-
-      dbService.saveProfile(studentProfile);
-
-      rosterBatch.push({
-        id: `roster-${hodDeptId}-sem${rosterSemester}-sec${rosterSection}-${studentProfile.usn || profileId}`,
-        department: hodDeptName,
-        department_id: hodDeptId,
-        semester: rosterSemester,
-        section: rosterSection.toUpperCase(),
-        usn: studentProfile.usn || 'STUDENT',
-        full_name: studentProfile.full_name,
-        email: studentProfile.email,
-        profile_id: profileId,
-        created_at: new Date().toISOString(),
-      });
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      profiles: UserProfile[];
+      rosterEntries: ClassRosterStudent[];
+      oneTimeCredentials: OneTimeCredentialRecord[];
+      errors?: string[];
+    }>({
+      action: 'create_students_batch',
+      departmentId: hodDeptId,
+      departmentName: hodDeptName,
+      institution: 'P.E.S. College of Engineering, Mandya',
+      semester: rosterSemester,
+      section: rosterSection.toUpperCase(),
+      students: payloadStudents,
     });
 
-    if (rosterBatch.length > 0) {
-      saveClassRosterBatch(rosterBatch);
+    if (error) {
+      setIsProvisioning(false);
+      setErrorMsg(error);
+      return;
     }
+
+    const issued = data?.oneTimeCredentials || [];
+    if (issued.length > 0) {
+      setOneTimeStudentCredentials((prev) => [...issued, ...prev]);
+    }
+    if (data?.errors && data.errors.length > 0) {
+      setErrorMsg(data.errors.slice(0, 3).join(' | '));
+    }
+
+    (data?.profiles || []).forEach((p) => dbService.saveProfile(p));
+    if (data?.rosterEntries?.length) {
+      saveClassRosterBatch(data.rosterEntries);
+    }
+    await hydrateFromSupabase();
     reloadAllData();
+    setIsProvisioning(false);
 
     showNotice(
-      `Activated ${rosterBatch.length} student login account(s) for Semester ${rosterSemester} Section ${rosterSection}! Students can now log in strictly using their generated Email ID & Password.`
+      `Activated ${data?.profiles?.length || 0} Supabase Auth student account(s) for Semester ${rosterSemester} Section ${rosterSection}. Export the one-time passwords before refreshing.`
     );
     setStagedRows([]);
     setRawPasteText('');
@@ -433,7 +444,7 @@ export const HodAllocationsPage: React.FC = () => {
         semester: rosterSemester,
         section: rosterSection,
         email: s.email || '',
-        access_password: s.password || '(Self-Registered Password)',
+        temporary_password: s.password,
         phone: s.phone,
         personal_email: s.personalEmail,
       })),
@@ -472,9 +483,11 @@ export const HodAllocationsPage: React.FC = () => {
     );
   };
 
-  const handleAddSingleRosterStudent = (e: React.FormEvent) => {
+  const handleAddSingleRosterStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!singleName.trim()) return;
+    setErrorMsg(null);
+    setIsProvisioning(true);
 
     const [generated] = buildGeneratedStudentAccounts({
       rawRows: [
@@ -493,48 +506,54 @@ export const HodAllocationsPage: React.FC = () => {
       preferUploadedEmail,
     });
 
-    const profileId = `user-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const studentProfile: UserProfile = {
-      id: profileId,
-      auth_user_id: `hod-auth-${Date.now()}`,
-      full_name: generated.full_name,
-      email: generated.generated_email,
-      role: 'student',
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      profiles: UserProfile[];
+      rosterEntries: ClassRosterStudent[];
+      oneTimeCredentials: OneTimeCredentialRecord[];
+      errors?: string[];
+    }>({
+      action: 'create_students_batch',
+      departmentId: hodDeptId,
+      departmentName: hodDeptName,
       institution: 'P.E.S. College of Engineering, Mandya',
-      department: hodDeptName,
-      department_id: hodDeptId,
       semester: rosterSemester,
       section: rosterSection.toUpperCase(),
-      usn: generated.usn,
-      phone: generated.phone || undefined,
-      personal_email: generated.personal_email || undefined,
-      access_password: generated.generated_password,
-      provisioned_by_hod: true,
-      created_at: new Date().toISOString(),
-    };
+      students: [
+        {
+          full_name: generated.full_name,
+          email: generated.generated_email,
+          password: generated.generated_password,
+          usn: generated.usn,
+          phone: generated.phone,
+          personal_email: generated.personal_email,
+        },
+      ],
+    });
 
-    dbService.saveProfile(studentProfile);
+    if (error || (data?.errors && data.errors.length > 0 && !(data?.profiles?.length))) {
+      setIsProvisioning(false);
+      setErrorMsg(error || data?.errors?.[0] || 'Failed to enroll student via Supabase Auth.');
+      return;
+    }
 
-    const entry: ClassRosterStudent = {
-      id: `roster-${hodDeptId}-sem${rosterSemester}-sec${rosterSection}-${generated.usn}`,
-      department: hodDeptName,
-      department_id: hodDeptId,
-      semester: rosterSemester,
-      section: rosterSection.toUpperCase(),
-      usn: generated.usn,
-      full_name: generated.full_name,
-      email: generated.generated_email,
-      profile_id: profileId,
-      created_at: new Date().toISOString(),
-    };
-    saveClassRosterBatch([entry]);
+    const issued = data?.oneTimeCredentials || [];
+    if (issued.length > 0) {
+      setOneTimeStudentCredentials((prev) => [...issued, ...prev]);
+    }
+    (data?.profiles || []).forEach((p) => dbService.saveProfile(p));
+    if (data?.rosterEntries?.length) {
+      saveClassRosterBatch(data.rosterEntries);
+    }
+    await hydrateFromSupabase();
     reloadAllData();
+    setIsProvisioning(false);
+
     setSingleUsn('');
     setSingleName('');
     setSingleEmail('');
     setSinglePhone('');
     showNotice(
-      `Enrolled ${generated.full_name} (${generated.usn}) — Login Email: ${generated.generated_email} | Password: ${generated.generated_password}`
+      `Enrolled ${generated.full_name} (${generated.usn}) in Supabase Auth — Login Email: ${generated.generated_email} | One-Time Password: ${generated.generated_password}`
     );
   };
 
@@ -959,7 +978,7 @@ export const HodAllocationsPage: React.FC = () => {
                           </td>
                           <td className="py-2 px-3 font-mono text-cyan-300">{t.email}</td>
                           <td className="py-2 px-3 font-mono text-emerald-300">
-                            {t.access_password || 'User-set'}
+                            {t.user_id ? 'Supabase Auth' : 'Legacy Unlinked'}
                           </td>
                           <td className="py-2 px-3">
                             {t.credentials_released === false ? (
@@ -972,7 +991,7 @@ export const HodAllocationsPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => {
-                                const text = `Name: ${t.full_name}\nRole: ${t.role.toUpperCase()}\nEmail: ${t.email}\nPassword: ${t.access_password || '(user password)'}`;
+                                const text = `Name: ${t.full_name}\nRole: ${t.role.toUpperCase()}\nEmail: ${t.email}\nAuth: Managed by Supabase Auth`;
                                 navigator.clipboard?.writeText(text).catch(() => {});
                                 setCopiedId(t.id);
                                 setTimeout(() => setCopiedId(null), 2000);
@@ -1412,8 +1431,8 @@ export const HodAllocationsPage: React.FC = () => {
                                 {showPasswords ? st.password : '••••••••'}
                               </span>
                             ) : (
-                              <span className="text-[10px] text-slate-500">
-                                {st.isRegistered ? 'Self-set' : '—'}
+                              <span className="text-[10px] text-emerald-300/80">
+                                {st.isRegistered ? 'Supabase Auth' : '—'}
                               </span>
                             )}
                           </td>
@@ -1432,15 +1451,29 @@ export const HodAllocationsPage: React.FC = () => {
                               )}
                               <button
                                 type="button"
-                                onClick={() => {
+                                disabled={isProvisioning}
+                                onClick={async () => {
                                   if (st.profileId) {
+                                    const { error } = await invokeAdminProvisionEdgeFunction({
+                                      action: 'delete_user_account',
+                                      targetProfileId: st.profileId,
+                                    });
+                                    if (error) {
+                                      setErrorMsg(error);
+                                      return;
+                                    }
                                     dbService.deleteProfile(st.profileId);
+                                  } else {
+                                    deleteClassRosterStudent(st.id);
                                   }
-                                  deleteClassRosterStudent(st.id);
+                                  setOneTimeStudentCredentials((prev) =>
+                                    prev.filter((c) => c.id !== st.profileId && c.email !== st.email)
+                                  );
+                                  await hydrateFromSupabase();
                                   reloadAllData();
                                 }}
-                                className="p-1 text-slate-500 hover:text-rose-400"
-                                title="Remove student"
+                                className="p-1 text-slate-500 hover:text-rose-400 disabled:opacity-40"
+                                title="Remove student from Auth & roster"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>

@@ -45,8 +45,73 @@ export const isSupabaseConfigured = Boolean(
 
 // Live Supabase client (null when env credentials are blank/placeholders)
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    })
   : null;
+
+export function sanitizeProfile(row: any): UserProfile {
+  if (!row || typeof row !== 'object') return row;
+  const { access_password: _removed, ...clean } = row;
+  return clean as UserProfile;
+}
+
+export function clearSessionProfileCache(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.PROFILES);
+    localStorage.removeItem('skillscore_current_user');
+    localStorage.removeItem('skillscore_auth_user');
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
+
+export async function invokeAdminProvisionEdgeFunction<T = any>(
+  body: Record<string, any>
+): Promise<{ data?: T; error?: string }> {
+  if (!supabase) {
+    return { error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.' };
+  }
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData?.session?.access_token;
+  if (!accessToken) {
+    return { error: 'Your Supabase Auth session has expired. Please sign in again.' };
+  }
+
+  const { data, error } = await supabase.functions.invoke('admin-provision-users', {
+    body,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (error) {
+    return {
+      error:
+        error.message ||
+        'Edge Function "admin-provision-users" failed. Ensure it is deployed in Supabase with SUPABASE_SERVICE_ROLE_KEY.',
+    };
+  }
+  if (data && typeof data === 'object' && 'error' in data && data.error) {
+    return { error: String((data as any).error) };
+  }
+  return { data: data as T };
+}
+
+export async function checkEdgeFunctionStatus(): Promise<{ deployed: boolean; error?: string }> {
+  const { data, error } = await invokeAdminProvisionEdgeFunction<{ ok: boolean }>({ action: 'ping' });
+  if (error || !data?.ok) {
+    return {
+      deployed: false,
+      error: error || 'Edge Function "admin-provision-users" is not deployed yet.',
+    };
+  }
+  return { deployed: true };
+}
 
 export interface SupabaseSyncStatus {
   configured: boolean;
@@ -244,7 +309,9 @@ export async function syncAllLocalToSupabase(): Promise<DatabaseDiagnosticResult
     let pushedCount = 0;
     let tableError: string | undefined;
 
-    if (rows.length > 0) {
+    // public.profiles is protected by server-side RLS + anti-escalation trigger;
+    // never push profiles or passwords from frontend client.
+    if (rows.length > 0 && t !== 'profiles') {
       const BATCH_SIZE = 50;
       for (let i = 0; i < rows.length; i += BATCH_SIZE) {
         const batch = rows.slice(i, i + BATCH_SIZE);
@@ -456,10 +523,10 @@ export async function hydrateFromSupabase(): Promise<boolean> {
       );
     }
 
-    if (profilesRes.data && profilesRes.data.length > 0) {
+    if (profilesRes.data) {
       setStorageItem(
         STORAGE_KEYS.PROFILES,
-        mergeById(getStorageItem<UserProfile[]>(STORAGE_KEYS.PROFILES, []), profilesRes.data as UserProfile[])
+        (profilesRes.data as any[]).map(sanitizeProfile)
       );
     }
 
@@ -601,7 +668,6 @@ const STORAGE_KEYS = {
   EVALUATIONS: 'skillscore_evaluations',
   COMPETENCIES: 'skillscore_competencies',
   RECOMMENDATIONS: 'skillscore_recommendations',
-  CURRENT_USER: 'skillscore_current_user',
   SUPERVISED_LABS: 'skillscore_supervised_labs',
   SUPERVISED_SUBMISSIONS: 'skillscore_supervised_submissions',
   FACULTY_ALLOCATIONS: 'skillscore_faculty_allocations',
@@ -627,23 +693,18 @@ function setStorageItem<T>(key: string, value: T): void {
   }
 }
 
-// Initial data seeder for local repository
+// Initial data seeder for local curriculum & legacy browser auth key cleanup
 export function initLocalDatabase() {
-  // One-time full wipe of all previously registered / pre-seeded users and associated telemetry
-  const USERS_WIPE_FLAG = 'skillscore_users_wiped_v1';
   try {
-    if (!localStorage.getItem(USERS_WIPE_FLAG)) {
-      setStorageItem(STORAGE_KEYS.PROFILES, []);
-      setStorageItem(STORAGE_KEYS.ATTEMPTS, []);
-      setStorageItem(STORAGE_KEYS.EVALUATIONS, []);
-      setStorageItem(STORAGE_KEYS.COMPETENCIES, []);
-      setStorageItem(STORAGE_KEYS.RECOMMENDATIONS, []);
-      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-      localStorage.removeItem('skillscore_auth_user');
-      localStorage.setItem(USERS_WIPE_FLAG, 'true');
+    // Ensure legacy plaintext/custom session storage keys are always cleared
+    localStorage.removeItem('skillscore_current_user');
+    localStorage.removeItem('skillscore_auth_user');
+    const cachedProfiles = getStorageItem<any[]>(STORAGE_KEYS.PROFILES, []);
+    if (cachedProfiles.some((p) => p && 'access_password' in p)) {
+      setStorageItem(STORAGE_KEYS.PROFILES, cachedProfiles.map(sanitizeProfile));
     }
   } catch (err) {
-    console.warn('Error wiping legacy user profiles:', err);
+    console.warn('Error cleaning legacy auth storage:', err);
   }
 
   // Departments
@@ -1254,34 +1315,28 @@ export const dbService = {
     return rec;
   },
 
-  // Profiles
+  // Profiles (cached from RLS-authorized Supabase queries; writes go through Edge Function or Auth)
   getProfiles(): UserProfile[] {
-    return getStorageItem<UserProfile[]>(STORAGE_KEYS.PROFILES, []);
+    return getStorageItem<UserProfile[]>(STORAGE_KEYS.PROFILES, []).map(sanitizeProfile);
   },
 
   saveProfile(profile: UserProfile): UserProfile {
+    const clean = sanitizeProfile(profile);
     const profiles = this.getProfiles();
-    const index = profiles.findIndex((p) => p.email === profile.email || p.id === profile.id);
+    const index = profiles.findIndex((p) => p.email === clean.email || p.id === clean.id);
     if (index >= 0) {
-      profiles[index] = profile;
+      profiles[index] = clean;
     } else {
-      profiles.push(profile);
+      profiles.push(clean);
     }
     setStorageItem(STORAGE_KEYS.PROFILES, profiles);
-    pushToSupabase('profiles', profile);
-    return profile;
+    return clean;
   },
 
   deleteProfile(id: string): boolean {
     const profiles = this.getProfiles().filter((p) => p.id !== id);
     setStorageItem(STORAGE_KEYS.PROFILES, profiles);
-    removeFromSupabase('profiles', id);
     return true;
-  },
-
-  deleteAllProfiles(): void {
-    setStorageItem(STORAGE_KEYS.PROFILES, []);
-    removeAllFromSupabase('profiles');
   },
 
   // Supervised Labs (Faculty-Assigned Controlled Environment Tests)

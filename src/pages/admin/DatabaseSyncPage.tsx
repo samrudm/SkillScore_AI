@@ -15,12 +15,18 @@ import {
 import { useCourse } from '../../context/CourseContext';
 import {
   checkSupabaseDatabaseStatus,
+  checkEdgeFunctionStatus,
   syncAllLocalToSupabase,
   hydrateFromSupabase,
+  invokeAdminProvisionEdgeFunction,
   DatabaseDiagnosticResult,
   isSupabaseConfigured,
 } from '../../lib/supabase';
 import fullSchemaSql from '../../../supabase/migrations/20261202000000_full_skillscore_schema.sql?raw';
+import secureAuthMigrationSql from '../../../supabase/migrations/20261208000000_secure_supabase_auth.sql?raw';
+import edgeFunctionCode from '../../../supabase/functions/admin-provision-users/index.ts?raw';
+
+const combinedSchemaSql = `${fullSchemaSql}\n\n${secureAuthMigrationSql}`;
 
 export const DatabaseSyncPage: React.FC = () => {
   const { reloadAllData } = useCourse();
@@ -29,16 +35,27 @@ export const DatabaseSyncPage: React.FC = () => {
   const [isChecking, setIsChecking] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isPulling, setIsPulling] = useState<boolean>(false);
+  const [isMigratingAuth, setIsMigratingAuth] = useState<boolean>(false);
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
+  const [copiedEdgeCode, setCopiedEdgeCode] = useState<boolean>(false);
   const [showSqlModal, setShowSqlModal] = useState<boolean>(false);
+  const [showEdgeModal, setShowEdgeModal] = useState<boolean>(false);
+  const [edgeStatus, setEdgeStatus] = useState<{ checked: boolean; deployed: boolean; error?: string }>({
+    checked: false,
+    deployed: false,
+  });
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const runCheck = async () => {
     setIsChecking(true);
     setErrorMsg(null);
-    const result = await checkSupabaseDatabaseStatus();
+    const [result, fnResult] = await Promise.all([
+      checkSupabaseDatabaseStatus(),
+      checkEdgeFunctionStatus(),
+    ]);
     setDiagnostic(result);
+    setEdgeStatus({ checked: true, deployed: fnResult.deployed, error: fnResult.error });
     setIsChecking(false);
   };
 
@@ -86,9 +103,41 @@ export const DatabaseSyncPage: React.FC = () => {
     }
   };
 
+  const handleMigrateLegacyAccounts = async () => {
+    setIsMigratingAuth(true);
+    setNotice(null);
+    setErrorMsg(null);
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      totalInspected: number;
+      linkedExistingAuth: number;
+      migratedWithNewAuth: number;
+      needsPasswordReset: number;
+      errors?: string[];
+    }>({
+      action: 'migrate_legacy_profiles',
+    });
+    setIsMigratingAuth(false);
+
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
+
+    await hydrateFromSupabase();
+    await runCheck();
+    reloadAllData();
+    setNotice(
+      `Legacy Auth Migration complete: inspected ${data?.totalInspected || 0} profile(s) — linked ${
+        data?.linkedExistingAuth || 0
+      }, migrated ${data?.migratedWithNewAuth || 0}, reset-queued ${data?.needsPasswordReset || 0}.${
+        data?.errors?.length ? ` Warnings: ${data.errors.slice(0, 2).join('; ')}` : ''
+      }`
+    );
+  };
+
   const handleCopySql = async () => {
     try {
-      await navigator.clipboard.writeText(fullSchemaSql);
+      await navigator.clipboard.writeText(combinedSchemaSql);
       setCopiedSql(true);
       setTimeout(() => setCopiedSql(false), 2500);
     } catch {
@@ -96,12 +145,22 @@ export const DatabaseSyncPage: React.FC = () => {
     }
   };
 
+  const handleCopyEdgeFunction = async () => {
+    try {
+      await navigator.clipboard.writeText(edgeFunctionCode);
+      setCopiedEdgeCode(true);
+      setTimeout(() => setCopiedEdgeCode(false), 2500);
+    } catch {
+      setShowEdgeModal(true);
+    }
+  };
+
   const handleDownloadSql = () => {
-    const blob = new Blob([fullSchemaSql], { type: 'text/sql;charset=utf-8;' });
+    const blob = new Blob([combinedSchemaSql], { type: 'text/sql;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'skillscore_full_schema.sql';
+    a.download = 'skillscore_secure_auth_schema.sql';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -151,6 +210,15 @@ export const DatabaseSyncPage: React.FC = () => {
 
             <button
               type="button"
+              onClick={handleMigrateLegacyAccounts}
+              disabled={!isSupabaseConfigured || isMigratingAuth || isSyncing}
+              className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold disabled:opacity-50"
+            >
+              {isMigratingAuth ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+              <span>Migrate Legacy Auth</span>
+            </button>
+            <button
+              type="button"
               onClick={handlePushAllToDatabase}
               disabled={!isSupabaseConfigured || isSyncing}
               className="inline-flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 text-xs font-black shadow-[0_0_20px_rgba(16,185,129,0.35)] disabled:opacity-50"
@@ -163,7 +231,7 @@ export const DatabaseSyncPage: React.FC = () => {
       </div>
 
       {/* Status Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
+      <div className="grid grid-cols-1 md:grid-cols-5 gap-4 text-xs">
         <div className="cyber-glass p-4 rounded-2xl border border-slate-800">
           <div className="text-[11px] uppercase text-slate-400 font-bold mb-1">Environment Config</div>
           {isSupabaseConfigured ? (
@@ -179,6 +247,24 @@ export const DatabaseSyncPage: React.FC = () => {
           )}
           <div className="text-[10px] text-slate-500 mt-1 truncate">
             {diagnostic?.projectHost || 'Add VITE_SUPABASE_URL & KEY'}
+          </div>
+        </div>
+
+        <div className="cyber-glass p-4 rounded-2xl border border-slate-800">
+          <div className="text-[11px] uppercase text-slate-400 font-bold mb-1">Auth Edge Function</div>
+          {edgeStatus.deployed ? (
+            <div className="flex items-center space-x-2 text-emerald-300 font-bold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>Deployed &amp; Ready</span>
+            </div>
+          ) : (
+            <div className="flex items-center space-x-2 text-amber-300 font-bold">
+              <AlertTriangle className="w-4 h-4 text-amber-400" />
+              <span>{edgeStatus.checked ? 'Deploy Required' : 'Checking...'}</span>
+            </div>
+          )}
+          <div className="text-[10px] text-slate-500 mt-1 truncate" title={edgeStatus.error || 'admin-provision-users'}>
+            admin-provision-users
           </div>
         </div>
 
@@ -289,7 +375,49 @@ export const DatabaseSyncPage: React.FC = () => {
 
         {showSqlModal && (
           <pre className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-cyan-200 max-h-72 overflow-auto whitespace-pre-wrap">
-            {fullSchemaSql}
+            {combinedSchemaSql}
+          </pre>
+        )}
+      </div>
+
+      {/* Edge Function Deployment Card */}
+      <div className="cyber-glass rounded-2xl border border-cyan-500/30 p-6 space-y-3 text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div>
+            <h2 className="text-sm font-black text-cyan-300 flex items-center space-x-2">
+              <FileCode2 className="w-4 h-4" />
+              <span>Deploy `admin-provision-users` Edge Function (Required for Staff &amp; Student Auth Creation)</span>
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Creates Staff, HOD, and Student logins directly inside Supabase Authentication without hitting email rate limits or exposing service keys.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleCopyEdgeFunction}
+              className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{copiedEdgeCode ? 'Copied Edge Function!' : 'Copy Function Code'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowEdgeModal((p) => !p)}
+              className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold"
+            >
+              <span>{showEdgeModal ? 'Hide Code' : 'Preview Code'}</span>
+            </button>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-300 leading-relaxed">
+          In <strong>Supabase Dashboard → Edge Functions → Deploy a new function → Via Editor</strong>: name the function{' '}
+          <code className="px-1.5 py-0.5 rounded bg-slate-900 text-cyan-300">admin-provision-users</code>, click{' '}
+          <strong>Copy Function Code</strong> above, paste it, and click <strong>Deploy function</strong> (no CLI install needed).
+        </p>
+        {showEdgeModal && (
+          <pre className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-emerald-200 max-h-72 overflow-auto whitespace-pre-wrap">
+            {edgeFunctionCode}
           </pre>
         )}
       </div>

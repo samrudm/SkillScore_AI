@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useCourse } from '../../context/CourseContext';
-import { dbService } from '../../lib/supabase';
+import {
+  dbService,
+  hydrateFromSupabase,
+  invokeAdminProvisionEdgeFunction,
+} from '../../lib/supabase';
 import { UserProfile, UserRole } from '../../types';
 import {
   Users,
@@ -36,17 +40,27 @@ export const UsersManagerPage: React.FC = () => {
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<UserProfile | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!confirmDeleteUser) return;
     const deletedName = confirmDeleteUser.full_name;
+    const { error } = await invokeAdminProvisionEdgeFunction({
+      action: 'delete_user_account',
+      targetProfileId: confirmDeleteUser.id,
+    });
+    if (error) {
+      setNotification(`Delete failed: ${error}`);
+      setConfirmDeleteUser(null);
+      return;
+    }
     dbService.deleteProfile(confirmDeleteUser.id);
     setProfiles(dbService.getProfiles());
+    await hydrateFromSupabase();
     reloadAllData();
     if (selectedUser?.id === confirmDeleteUser.id) {
       setSelectedUser(null);
     }
     setConfirmDeleteUser(null);
-    setNotification(`Removed enrolled user "${deletedName}".`);
+    setNotification(`Removed Supabase Auth & profile account for "${deletedName}".`);
     setTimeout(() => setNotification(null), 5000);
   };
 
@@ -445,15 +459,14 @@ export const UsersManagerPage: React.FC = () => {
                   <span className="text-slate-800 font-mono">{selectedUser.phone}</span>
                 </div>
               )}
-              {selectedUser.access_password && (
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span className="text-slate-500 font-medium">Generated Password</span>
-                  <span className="text-emerald-700 font-mono font-bold">
-                    {selectedUser.access_password}
-                    {selectedUser.credentials_released === false ? ' (Locked until HOD)' : ''}
-                  </span>
-                </div>
-              )}
+              <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <span className="text-slate-500 font-medium">Supabase Auth</span>
+                <span className={`font-mono font-bold ${selectedUser.user_id ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {selectedUser.user_id
+                    ? `Verified UUID (${selectedUser.user_id.slice(0, 8)}…)`
+                    : 'Legacy Pending Migration'}
+                </span>
+              </div>
               <div className="flex justify-between py-1.5 border-b border-slate-100">
                 <span className="text-slate-500 font-medium">Enrolled Date</span>
                 <span className="text-slate-700">

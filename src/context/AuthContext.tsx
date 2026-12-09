@@ -1,16 +1,14 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import { UserProfile, UserRole } from '../types';
-import { dbService, isSupabaseConfigured, supabase, hydrateFromSupabase } from '../lib/supabase';
-
-interface AuthContextType {
-  user: UserProfile | null;
-  role: UserRole | null;
-  isAuthenticated: boolean;
-  login: (email: string, password?: string) => Promise<{ success: boolean; error?: string }>;
-  register: (data: RegisterData) => Promise<{ success: boolean; error?: string }>;
-  logout: () => void;
-  updateProfile: (updated: Partial<UserProfile>) => void;
-}
+import {
+  dbService,
+  supabase,
+  isSupabaseConfigured,
+  hydrateFromSupabase,
+  sanitizeProfile,
+  clearSessionProfileCache,
+} from '../lib/supabase';
 
 export interface RegisterData {
   full_name: string;
@@ -18,42 +16,179 @@ export interface RegisterData {
   password: string;
   confirm_password: string;
   role: UserRole;
+  institution: string;
   department?: string;
-  institution?: string;
   semester?: string;
   section?: string;
   usn?: string;
 }
 
+interface AuthContextType {
+  user: UserProfile | null;
+  session: Session | null;
+  role: UserRole | null;
+  isAuthenticated: boolean;
+  authLoading: boolean;
+  isPasswordRecovery: boolean;
+  clearPasswordRecovery: () => void;
+  login: (email: string, password?: string) => Promise<{ success: boolean; error?: string }>;
+  register: (data: RegisterData) => Promise<{ success: boolean; error?: string }>;
+  logout: () => Promise<void>;
+  updateProfile: (updated: Partial<UserProfile>) => Promise<{ success: boolean; error?: string }>;
+  refreshProfile: () => Promise<void>;
+}
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const CURRENT_USER_KEY = 'skillscore_auth_user';
+async function fetchVerifiedProfile(authUid: string): Promise<{ profile?: UserProfile; error?: string }> {
+  if (!supabase) {
+    return { error: 'Supabase Auth client is not configured.' };
+  }
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('user_id', authUid)
+    .maybeSingle();
+
+  if (error) {
+    return { error: `Failed to verify user profile: ${error.message}` };
+  }
+
+  if (!data) {
+    return {
+      error:
+        'Authenticated in Supabase, but no active SkillScore profile is linked to this account. Please contact your Administrator or Department HOD.',
+    };
+  }
+
+  const clean = sanitizeProfile(data);
+
+  if (clean.is_active === false) {
+    return { error: 'This account has been deactivated by your Administrator.' };
+  }
+
+  if (clean.credentials_released === false) {
+    return {
+      error:
+        'Pending HOD Finalization: Your department HOD has not been finalized by the Administrator yet. Once finalized, your credentials will be activated.',
+    };
+  }
+
+  return { profile: clean };
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<UserProfile | null>(() => {
-    try {
-      const saved = localStorage.getItem(CURRENT_USER_KEY) || localStorage.getItem('skillscore_current_user');
-      if (!saved) return null;
-      const parsed: UserProfile = JSON.parse(saved);
-      const profiles = dbService.getProfiles();
-      const stillExists = profiles.find(
-        (p) => p.id === parsed.id || p.email.toLowerCase() === parsed.email.toLowerCase()
-      );
-      return stillExists || null;
-    } catch {
-      return null;
+  const [session, setSession] = useState<Session | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const authOperationInProgressRef = useRef<boolean>(false);
+
+  const clearSessionState = useCallback(() => {
+    clearSessionProfileCache();
+    if (mountedRef.current) {
+      setSession(null);
+      setUser(null);
     }
-  });
+  }, []);
+
+  const syncSessionToProfile = useCallback(
+    async (nextSession: Session | null) => {
+      if (!nextSession?.user || !supabase) {
+        clearSessionState();
+        if (mountedRef.current) setAuthLoading(false);
+        return;
+      }
+
+      const { profile, error } = await fetchVerifiedProfile(nextSession.user.id);
+      if (!profile || error) {
+        // Never leave an unverified or profile-less Auth session active
+        await supabase.auth.signOut().catch(() => {});
+        clearSessionState();
+        if (mountedRef.current) setAuthLoading(false);
+        return;
+      }
+
+      if (mountedRef.current) {
+        setSession(nextSession);
+        setUser(profile);
+        dbService.saveProfile(profile);
+        setAuthLoading(false);
+      }
+
+      hydrateFromSupabase().catch(() => {});
+    },
+    [clearSessionState]
+  );
 
   useEffect(() => {
-    if (user) {
-      localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(user));
-      localStorage.setItem('skillscore_current_user', JSON.stringify(user));
-    } else {
-      localStorage.removeItem(CURRENT_USER_KEY);
+    mountedRef.current = true;
+    // Purge any legacy client-side auth storage keys
+    try {
       localStorage.removeItem('skillscore_current_user');
+      localStorage.removeItem('skillscore_auth_user');
+    } catch {
+      // Ignore storage access errors
     }
-  }, [user]);
+
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthLoading(false);
+      return () => {
+        mountedRef.current = false;
+      };
+    }
+
+    let initialResolved = false;
+
+    supabase.auth
+      .getSession()
+      .then(async ({ data }) => {
+        initialResolved = true;
+        await syncSessionToProfile(data.session);
+      })
+      .catch(() => {
+        if (mountedRef.current) {
+          clearSessionState();
+          setAuthLoading(false);
+        }
+      });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, nextSession) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        if (mountedRef.current) {
+          setSession(nextSession);
+          setIsPasswordRecovery(true);
+          setAuthLoading(false);
+        }
+        return;
+      }
+
+      if (event === 'SIGNED_OUT') {
+        clearSessionState();
+        if (mountedRef.current) {
+          setIsPasswordRecovery(false);
+          setAuthLoading(false);
+        }
+        return;
+      }
+
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        if (authOperationInProgressRef.current) {
+          return;
+        }
+        if (initialResolved || nextSession) {
+          await syncSessionToProfile(nextSession);
+        }
+      }
+    });
+
+    return () => {
+      mountedRef.current = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, [clearSessionState, syncSessionToProfile]);
 
   const validatePassword = (password: string): string | null => {
     if (password.length < 8) return 'Password must be at least 8 characters long.';
@@ -69,164 +204,65 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const trimmedEmail = email.trim().toLowerCase();
     const trimmedPassword = (password || '').trim();
 
-    if (!trimmedPassword) {
-      return { success: false, error: 'Please enter your access password.' };
+    if (!trimmedEmail || !trimmedPassword) {
+      return { success: false, error: 'Please enter both your email address and password.' };
     }
 
-    if (isSupabaseConfigured && supabase) {
+    if (!isSupabaseConfigured || !supabase) {
+      return {
+        success: false,
+        error:
+          'Supabase Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.',
+      };
+    }
+
+    authOperationInProgressRef.current = true;
+    try {
       const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
         email: trimmedEmail,
         password: trimmedPassword,
       });
 
-      if (authError) {
-        // Check if this is an HOD-provisioned student logging in for the first time with their issued credentials
-        const { data: remoteProfile } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('email', trimmedEmail)
-          .maybeSingle();
-
-        const provisioned = remoteProfile as UserProfile | null;
-        if (provisioned && provisioned.credentials_released === false) {
+      if (authError || !authData?.user) {
+        const msg = (authError?.message || '').toLowerCase();
+        if (msg.includes('invalid login credentials')) {
           return {
             success: false,
             error:
-              'Pending HOD Finalization: Your department HOD has not been finalized by the Administrator yet. Once finalized, your credentials will be activated.',
+              'Invalid login credentials. If this account existed before the Supabase Auth migration, create/migrate it into Supabase Authentication first (Admin: Authentication → Users → Add User with Auto Confirm; Staff/Students: run Admin Legacy Migration).',
           };
         }
-        if (provisioned && provisioned.access_password) {
-          if (provisioned.access_password !== trimmedPassword) {
-            return {
-              success: false,
-              error: 'Invalid password. Only the system-generated password issued for your account can log in.',
-            };
-          }
-
-          // Provision Supabase Auth credentials transparently on first provisioned sign-in
-          try {
-            const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
-              email: trimmedEmail,
-              password: trimmedPassword,
-              options: {
-                data: {
-                  full_name: provisioned.full_name,
-                  role: provisioned.role,
-                  department: provisioned.department,
-                  semester: provisioned.semester,
-                  section: provisioned.section,
-                  usn: provisioned.usn,
-                  institution: provisioned.institution,
-                },
-              },
-            });
-
-            if (!signUpErr && signUpData.user) {
-              const linked: UserProfile = { ...provisioned, auth_user_id: signUpData.user.id };
-              dbService.saveProfile(linked);
-              setUser(linked);
-              hydrateFromSupabase();
-              return { success: true };
-            }
-          } catch {
-            // Fall through to verified public.profiles authentication below
-          }
-
-          // Fallback: Password & HOD-finalization gate verified directly against public.profiles
-          dbService.saveProfile(provisioned);
-          setUser(provisioned);
-          hydrateFromSupabase();
-          return { success: true };
+        if (msg.includes('email not confirmed')) {
+          return {
+            success: false,
+            error:
+              'Email not confirmed in Supabase Auth. Confirm this user in Supabase Dashboard → Authentication → Users, or disable "Confirm email" under Authentication → Providers → Email.',
+          };
         }
-
-        return { success: false, error: authError.message };
-      }
-
-      // Fetch profile from Supabase public.profiles (cross-browser support)
-      const { data: remoteProfile } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('email', trimmedEmail)
-        .maybeSingle();
-
-      let matchedProfile = remoteProfile as UserProfile | null;
-      if (!matchedProfile) {
-        matchedProfile =
-          dbService.getProfiles().find((p) => p.email.toLowerCase() === trimmedEmail) || null;
-      }
-
-      if (!matchedProfile && authData.user) {
-        const meta = authData.user.user_metadata || {};
-        matchedProfile = {
-          id: `user-${authData.user.id}`,
-          auth_user_id: authData.user.id,
-          full_name: meta.full_name || trimmedEmail.split('@')[0],
-          email: trimmedEmail,
-          role: (meta.role as UserRole) || 'student',
-          institution: meta.institution || 'P.E.S. College of Engineering, Mandya',
-          department: meta.department || 'Computer Science and Engineering',
-          semester: meta.semester || '7',
-          section: meta.section || 'A',
-          usn: meta.usn,
-          created_at: new Date().toISOString(),
+        return {
+          success: false,
+          error: authError?.message || 'Invalid email or password.',
         };
       }
 
-      if (!matchedProfile) {
-        return { success: false, error: 'Profile record not found in Supabase database.' };
-      }
-
-      if (matchedProfile.credentials_released === false) {
+      const { profile, error: profError } = await fetchVerifiedProfile(authData.user.id);
+      if (!profile || profError) {
         await supabase.auth.signOut().catch(() => {});
+        clearSessionState();
         return {
           success: false,
-          error:
-            'Pending HOD Finalization: Your department HOD has not been finalized by the Administrator yet. Once finalized, your credentials will be activated.',
+          error: profError || 'No linked SkillScore profile was found for this account.',
         };
       }
 
-      dbService.saveProfile(matchedProfile);
-      setUser(matchedProfile);
-      hydrateFromSupabase();
+      setSession(authData.session);
+      setUser(profile);
+      dbService.saveProfile(profile);
+      await hydrateFromSupabase();
       return { success: true };
+    } finally {
+      authOperationInProgressRef.current = false;
     }
-
-    const profiles = dbService.getProfiles();
-    const found = profiles.find((p) => p.email.toLowerCase() === trimmedEmail);
-
-    if (!found) {
-      const matchedPersonal = profiles.find(
-        (p) => p.personal_email && p.personal_email.toLowerCase() === trimmedEmail
-      );
-      if (matchedPersonal) {
-        return {
-          success: false,
-          error: `Please sign in with your system-generated Login Email ID (${matchedPersonal.email}), not your personal email.`,
-        };
-      }
-      return {
-        success: false,
-        error: 'No account found with this Email ID. Please register or obtain your HOD-issued credentials.',
-      };
-    }
-
-    if (found.access_password && found.access_password !== trimmedPassword) {
-      return {
-        success: false,
-        error: 'Incorrect password. Please enter the exact generated access credentials.',
-      };
-    }
-
-    if (found.credentials_released === false) {
-      return {
-        success: false,
-        error:
-          'Pending HOD Finalization: Your department HOD has not been finalized by the Administrator yet. Once finalized, your teacher credentials will become active.',
-      };
-    }
-
-    setUser(found);
-    return { success: true };
   };
 
   const register = async (data: RegisterData): Promise<{ success: boolean; error?: string }> => {
@@ -234,7 +270,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         success: false,
         error:
-          'Self-registration is restricted to Administrators. Faculty & HOD accounts are issued by Admin, and Student accounts are issued by your Department HOD.',
+          'Self-registration is restricted to initial Institutional Administrator setup. Faculty & HOD accounts are issued by Admin, and Student accounts are issued by your Department HOD.',
       };
     }
 
@@ -247,92 +283,161 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: passwordError };
     }
 
+    if (!isSupabaseConfigured || !supabase) {
+      return {
+        success: false,
+        error: 'Supabase Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.',
+      };
+    }
+
     const trimmedEmail = data.email.trim().toLowerCase();
-    const resolvedDeptName = 'Academic Administration';
     const resolvedInstitution = data.institution || 'P.E.S. College of Engineering, Mandya';
 
-    let authUserId = `auth-${Date.now()}`;
-
-    if (isSupabaseConfigured && supabase) {
-      const { data: existingRemote } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('email', trimmedEmail)
-        .maybeSingle();
-      if (existingRemote) {
-        return { success: false, error: 'An account with this email already exists.' };
-      }
-
+    authOperationInProgressRef.current = true;
+    try {
       const { data: authData, error: signUpError } = await supabase.auth.signUp({
         email: trimmedEmail,
         password: data.password,
         options: {
+          emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
           data: {
             full_name: data.full_name.trim(),
             role: 'admin',
-            department: resolvedDeptName,
             institution: resolvedInstitution,
           },
         },
       });
 
       if (signUpError) {
+        const msg = (signUpError.message || '').toLowerCase();
+        if (msg.includes('rate limit') || msg.includes('over_email_send_rate_limit')) {
+          return {
+            success: false,
+            error:
+              'Supabase confirmation email rate limit exceeded (free tier limits confirmation emails per hour). Fix: open Supabase Dashboard → Authentication → Providers → Email and turn OFF "Confirm email", OR add your first Admin directly in Authentication → Users → Add User with "Auto Confirm User" checked.',
+          };
+        }
         return { success: false, error: signUpError.message };
       }
-      if (authData.user?.id) {
-        authUserId = authData.user.id;
+
+      if (!authData.session) {
+        return {
+          success: false,
+          error:
+            'Account created in Supabase Auth, awaiting email confirmation. Disable "Confirm email" in Authentication → Providers → Email or confirm the user in Dashboard → Authentication → Users.',
+        };
       }
-    } else {
-      const profiles = dbService.getProfiles();
-      const existing = profiles.find((p) => p.email.toLowerCase() === trimmedEmail);
-      if (existing) {
-        return { success: false, error: 'An account with this email already exists.' };
+
+      // Secure bootstrap RPC: succeeds ONLY if zero linked admin profiles exist in public.profiles
+      const { data: rpcProfile, error: rpcError } = await supabase.rpc('bootstrap_first_admin', {
+        p_full_name: data.full_name.trim(),
+        p_institution: resolvedInstitution,
+      });
+
+      if (rpcError || !rpcProfile) {
+        await supabase.auth.signOut().catch(() => {});
+        clearSessionState();
+        return {
+          success: false,
+          error:
+            rpcError?.message ||
+            'Administrator bootstrap failed. An institutional administrator may already exist.',
+        };
       }
+
+      const clean = sanitizeProfile(rpcProfile);
+      setSession(authData.session);
+      setUser(clean);
+      dbService.saveProfile(clean);
+      await hydrateFromSupabase();
+      return { success: true };
+    } finally {
+      authOperationInProgressRef.current = false;
+    }
+  };
+
+  const logout = async () => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.auth.signOut().catch(() => {});
+    }
+    setIsPasswordRecovery(false);
+    clearSessionState();
+  };
+
+  const updateProfile = async (
+    updated: Partial<UserProfile>
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!user || !supabase || !session?.user) {
+      return { success: false, error: 'Authenticated Supabase session required.' };
     }
 
-    const newProfile: UserProfile = {
-      id: `user-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      auth_user_id: authUserId,
-      full_name: data.full_name.trim(),
-      email: trimmedEmail,
-      role: 'admin',
-      institution: resolvedInstitution,
-      department: resolvedDeptName,
-      access_password: data.password,
-      created_at: new Date().toISOString(),
-    };
+    // Explicitly strip privileged identity & role fields before sending update
+    const safeUpdate: Record<string, any> = {};
+    const editableFields: Array<keyof UserProfile> = [
+      'full_name',
+      'department',
+      'department_id',
+      'semester',
+      'section',
+      'usn',
+      'phone',
+      'personal_email',
+      'designation',
+      'qualification',
+      'experience_years',
+      'office_location',
+      'bio',
+      'specialization',
+      'resume_filename',
+      'resume_url',
+      'resume_summary',
+      'research_papers',
+      'academic_links',
+    ];
 
-    dbService.saveProfile(newProfile);
-    setUser(newProfile);
+    editableFields.forEach((key) => {
+      if (key in updated && updated[key] !== undefined) {
+        safeUpdate[key] = updated[key];
+      }
+    });
+
+    const { data, error } = await supabase
+      .from('profiles')
+      .update(safeUpdate)
+      .eq('user_id', session.user.id)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || 'Failed to update profile.' };
+    }
+
+    const clean = sanitizeProfile(data);
+    setUser(clean);
+    dbService.saveProfile(clean);
     return { success: true };
   };
 
-  const logout = () => {
-    if (isSupabaseConfigured && supabase) {
-      supabase.auth.signOut().catch(() => {});
-    }
-    setUser(null);
-    localStorage.removeItem(CURRENT_USER_KEY);
-    localStorage.removeItem('skillscore_current_user');
-  };
-
-  const updateProfile = (updated: Partial<UserProfile>) => {
-    if (!user) return;
-    const modified = { ...user, ...updated };
-    setUser(modified);
-    dbService.saveProfile(modified);
+  const refreshProfile = async () => {
+    if (!session?.user) return;
+    await syncSessionToProfile(session);
   };
 
   return (
     <AuthContext.Provider
       value={{
         user,
+        session,
         role: user?.role || null,
-        isAuthenticated: Boolean(user),
+        isAuthenticated: Boolean(session && user),
+        authLoading,
+        isPasswordRecovery,
+        clearPasswordRecovery: () => setIsPasswordRecovery(false),
         login,
         register,
         logout,
         updateProfile,
+        refreshProfile,
       }}
     >
       {children}

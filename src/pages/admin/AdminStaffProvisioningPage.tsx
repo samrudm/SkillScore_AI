@@ -1,13 +1,21 @@
 import React, { useState, useMemo } from 'react';
 import { useCourse } from '../../context/CourseContext';
-import { dbService } from '../../lib/supabase';
-import { Department, UserProfile } from '../../types';
+import {
+  dbService,
+  hydrateFromSupabase,
+  invokeAdminProvisionEdgeFunction,
+} from '../../lib/supabase';
+import { Department, OneTimeCredentialRecord, UserProfile } from '../../types';
 import {
   ParsedStaffRow,
+  ParsedStudentRow,
   buildGeneratedStaffAccounts,
+  buildGeneratedStudentAccounts,
+  exportCredentialsCsv,
   exportStaffCredentialsCsv,
   parseRawStudentText,
   parseUploadedStaffFile,
+  parseUploadedStudentRosterFile,
 } from '../../lib/studentRosterParser';
 import {
   Shield,
@@ -55,6 +63,15 @@ export const AdminStaffProvisioningPage: React.FC = () => {
     [deptStaff]
   );
 
+  // Provision mode toggle: Staff/HOD vs Direct Student Provisioning
+  const [provisionMode, setProvisionMode] = useState<'staff' | 'students'>('staff');
+  const [studentSemester, setStudentSemester] = useState<string>('7');
+  const [studentSection, setStudentSection] = useState<string>('A');
+  const [studentUsnPrefix, setStudentUsnPrefix] = useState<string>('4PS22CS');
+  const [stagedStudents, setStagedStudents] = useState<ParsedStudentRow[]>([]);
+  const [singleStudentUsn, setSingleStudentUsn] = useState<string>('');
+  const [oneTimeStudentCreds, setOneTimeStudentCreds] = useState<OneTimeCredentialRecord[]>([]);
+
   // Upload & Paste state
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
   const [isParsing, setIsParsing] = useState<boolean>(false);
@@ -71,6 +88,8 @@ export const AdminStaffProvisioningPage: React.FC = () => {
 
   // UI feedback
   const [showPasswords, setShowPasswords] = useState<boolean>(true);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [oneTimeCredentials, setOneTimeCredentials] = useState<OneTimeCredentialRecord[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -137,59 +156,76 @@ export const AdminStaffProvisioningPage: React.FC = () => {
     );
   };
 
-  const handleActivateStagedStaff = () => {
+  const handleActivateStagedStaff = async () => {
     if (stagedStaff.length === 0 || !activeDept) return;
-    const isDeptHodReady = Boolean(finalizedHod);
+    setErrorMsg(null);
+    setIsSubmitting(true);
 
-    let added = 0;
-    stagedStaff.forEach((row) => {
-      const loginEmail = row.generated_email.trim().toLowerCase();
-      if (!loginEmail || !row.full_name.trim()) return;
+    const payloadRows = stagedStaff
+      .filter((r) => r.generated_email.trim() && r.full_name.trim() && r.generated_password.trim())
+      .map((r) => ({
+        full_name: r.full_name.trim(),
+        email: r.generated_email.trim().toLowerCase(),
+        password: r.generated_password.trim(),
+        designation: r.designation.trim() || 'Assistant Professor',
+        phone: r.phone.trim(),
+        personal_email: r.personal_email.trim().toLowerCase(),
+      }));
 
-      const existing = allProfiles.find((p) => p.email.toLowerCase() === loginEmail);
-      const profile: UserProfile = {
-        id: existing?.id || `user-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        auth_user_id:
-          existing?.auth_user_id ||
-          `adm-auth-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
-        full_name: row.full_name.trim(),
-        email: loginEmail,
-        role: existing?.role === 'hod' ? 'hod' : 'teacher',
-        institution: 'P.E.S. College of Engineering, Mandya',
-        department: activeDept.name,
-        department_id: activeDept.id,
-        designation: row.designation.trim() || 'Assistant Professor',
-        phone: row.phone.trim() || undefined,
-        personal_email: row.personal_email.trim().toLowerCase() || undefined,
-        access_password: row.generated_password.trim(),
-        provisioned_by_admin: true,
-        credentials_released: isDeptHodReady,
-        created_at: existing?.created_at || new Date().toISOString(),
-      };
-      dbService.saveProfile(profile);
-      added++;
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      profiles: UserProfile[];
+      oneTimeCredentials: OneTimeCredentialRecord[];
+      errors?: string[];
+    }>({
+      action: 'create_staff_batch',
+      departmentId: activeDept.id,
+      departmentName: activeDept.name,
+      institution: 'P.E.S. College of Engineering, Mandya',
+      staffRows: payloadRows,
     });
 
+    if (error) {
+      setIsSubmitting(false);
+      setErrorMsg(error);
+      return;
+    }
+
+    const issued = data?.oneTimeCredentials || [];
+    if (issued.length > 0) {
+      setOneTimeCredentials((prev) => [...issued, ...prev]);
+    }
+    if (data?.errors && data.errors.length > 0) {
+      setErrorMsg(data.errors.slice(0, 3).join(' | '));
+    }
+
+    (data?.profiles || []).forEach((p) => dbService.saveProfile(p));
+    await hydrateFromSupabase();
     reloadAllData();
+    setIsSubmitting(false);
+
     setStagedStaff([]);
     setRawPaste('');
     setUploadedFileName('');
     setParseNotice(null);
 
+    const isDeptHodReady = Boolean(finalizedHod);
+    const added = data?.profiles?.length || 0;
     if (isDeptHodReady) {
       showToast(
-        `Generated & ACTIVATED credentials for ${added} teaching staff in ${activeDept.code} (HOD ${finalizedHod?.full_name} already finalized).`
+        `Created & ACTIVATED Supabase Auth accounts for ${added} staff in ${activeDept.code}. Copy or export the one-time passwords below.`
       );
     } else {
       showToast(
-        `Generated credentials for ${added} teaching staff in ${activeDept.code}. Select one staff member below and click "Make HOD" to finalize the HOD and unlock all teacher logins!`
+        `Created Supabase Auth accounts for ${added} staff in ${activeDept.code}. Appoint a department HOD ("Make HOD") to unlock teacher logins.`
       );
     }
   };
 
-  const handleAddSingleStaff = (e: React.FormEvent) => {
+  const handleAddSingleStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!singleName.trim() || !activeDept) return;
+    setErrorMsg(null);
+    setIsSubmitting(true);
 
     const [generated] = buildGeneratedStaffAccounts({
       rawRows: [
@@ -205,88 +241,314 @@ export const AdminStaffProvisioningPage: React.FC = () => {
       preferUploadedEmail,
     });
 
-    const isDeptHodReady = Boolean(finalizedHod);
-    const profile: UserProfile = {
-      id: `user-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      auth_user_id: `adm-auth-${Date.now()}`,
-      full_name: generated.full_name,
-      email: generated.generated_email,
-      role: 'teacher',
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      profiles: UserProfile[];
+      oneTimeCredentials: OneTimeCredentialRecord[];
+      errors?: string[];
+    }>({
+      action: 'create_staff_batch',
+      departmentId: activeDept.id,
+      departmentName: activeDept.name,
       institution: 'P.E.S. College of Engineering, Mandya',
-      department: activeDept.name,
-      department_id: activeDept.id,
-      designation: generated.designation,
-      phone: generated.phone || undefined,
-      personal_email: generated.personal_email || undefined,
-      access_password: generated.generated_password,
-      provisioned_by_admin: true,
-      credentials_released: isDeptHodReady,
-      created_at: new Date().toISOString(),
-    };
+      staffRows: [
+        {
+          full_name: generated.full_name,
+          email: generated.generated_email,
+          password: generated.generated_password,
+          designation: generated.designation,
+          phone: generated.phone,
+          personal_email: generated.personal_email,
+        },
+      ],
+    });
 
-    dbService.saveProfile(profile);
+    if (error || (data?.errors && data.errors.length > 0 && !(data?.profiles?.length))) {
+      setIsSubmitting(false);
+      setErrorMsg(error || data?.errors?.[0] || 'Failed to provision staff account.');
+      return;
+    }
+
+    const issued = data?.oneTimeCredentials || [];
+    if (issued.length > 0) {
+      setOneTimeCredentials((prev) => [...issued, ...prev]);
+    }
+    (data?.profiles || []).forEach((p) => dbService.saveProfile(p));
+    await hydrateFromSupabase();
     reloadAllData();
+    setIsSubmitting(false);
+
     setSingleName('');
     setSingleEmail('');
     setSinglePhone('');
+    const created = data?.profiles?.[0];
     showToast(
-      `Provisioned ${profile.full_name} (${profile.email}) in ${activeDept.code}. ${
-        isDeptHodReady ? 'Credentials active!' : 'Appoint a department HOD to activate teacher logins.'
-      }`
+      `Created Supabase Auth account for ${created?.full_name || generated.full_name} (${
+        created?.email || generated.generated_email
+      }). Save the one-time password shown below.`
     );
   };
 
   /**
-   * Appoints a staff member as the Department HOD, reverts any previous HOD to teacher,
-   * updates the Department's hod_name, AND releases/unlocks credentials for all teachers
-   * in that department!
+   * Appoints a staff member as the Department HOD via secure server-side Edge Function,
+   * reverts any previous HOD to teacher, updates Department hod_name, AND unlocks teacher logins.
    */
-  const handleFinalizeAsHod = (targetStaff: UserProfile) => {
+  const handleFinalizeAsHod = async (targetStaff: UserProfile) => {
     if (!activeDept) return;
+    setErrorMsg(null);
+    setIsSubmitting(true);
 
-    deptStaff.forEach((member) => {
-      if (member.id === targetStaff.id) {
-        dbService.saveProfile({
-          ...member,
-          role: 'hod',
-          designation: member.designation || 'Professor & Head of Department',
-          credentials_released: true,
-        });
-      } else {
-        dbService.saveProfile({
-          ...member,
-          role: 'teacher',
-          credentials_released: true,
-        });
-      }
+    const { error } = await invokeAdminProvisionEdgeFunction({
+      action: 'finalize_hod_and_unlock_dept',
+      targetProfileId: targetStaff.id,
+      departmentId: activeDept.id,
+      departmentName: activeDept.name,
     });
 
-    addDepartment({
-      ...activeDept,
-      hod_name: targetStaff.full_name,
-    });
+    if (error) {
+      setIsSubmitting(false);
+      setErrorMsg(error);
+      return;
+    }
 
+    await hydrateFromSupabase();
     reloadAllData();
+    setIsSubmitting(false);
     showToast(
       `HOD Finalized: ${targetStaff.full_name} is now HOD of ${activeDept.code}! All ${deptStaff.length} faculty credentials in ${activeDept.name} are now ACTIVE.`
     );
   };
 
-  const handleReleaseAllPendingTeachers = () => {
+  const handleReleaseAllPendingTeachers = async () => {
     if (!activeDept || !finalizedHod) return;
-    deptStaff.forEach((member) => {
-      if (member.credentials_released === false) {
-        dbService.saveProfile({ ...member, credentials_released: true });
-      }
+    setErrorMsg(null);
+    setIsSubmitting(true);
+
+    const { error } = await invokeAdminProvisionEdgeFunction({
+      action: 'release_pending_teachers',
+      departmentId: activeDept.id,
+      departmentName: activeDept.name,
     });
+
+    if (error) {
+      setIsSubmitting(false);
+      setErrorMsg(error);
+      return;
+    }
+
+    await hydrateFromSupabase();
     reloadAllData();
+    setIsSubmitting(false);
     showToast(`All teaching staff credentials in ${activeDept.code} are now ACTIVE.`);
   };
 
+  const handleDeleteStaffMember = async (staff: UserProfile) => {
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    const { error } = await invokeAdminProvisionEdgeFunction({
+      action: 'delete_user_account',
+      targetProfileId: staff.id,
+    });
+    if (error) {
+      setIsSubmitting(false);
+      setErrorMsg(error);
+      return;
+    }
+    dbService.deleteProfile(staff.id);
+    setOneTimeCredentials((prev) => prev.filter((c) => c.id !== staff.id));
+    await hydrateFromSupabase();
+    reloadAllData();
+    setIsSubmitting(false);
+    showToast(`Deleted Supabase Auth & profile account for ${staff.full_name}.`);
+  };
+
+  // Student Provisioning Handlers (Admin Direct Mode)
+  const deptStudents = useMemo(() => {
+    if (!activeDept) return [];
+    return allProfiles
+      .filter((p) => p.role === 'student' && matchesDept(p, activeDept))
+      .sort((a, b) => (a.usn || a.full_name).localeCompare(b.usn || b.full_name));
+  }, [allProfiles, activeDept]);
+
+  const handleStudentFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeDept) return;
+    setIsParsing(true);
+    setErrorMsg(null);
+    setParseNotice(null);
+    setUploadedFileName(file.name);
+    try {
+      const res = await parseUploadedStudentRosterFile({
+        file,
+        deptCode: activeDept.code,
+        semester: studentSemester,
+        section: studentSection,
+        usnPrefix: studentUsnPrefix || `4PS22${activeDept.code}`,
+        existingProfiles: allProfiles,
+        preferUploadedEmail,
+      });
+      setStagedStudents(res.students);
+      if (res.rawTextPreview) setRawPaste(res.rawTextPreview);
+      if (res.notice) setParseNotice(res.notice);
+    } catch (err: any) {
+      setErrorMsg(err?.message || `Failed to parse "${file.name}".`);
+    } finally {
+      setIsParsing(false);
+    }
+  };
+
+  const handleParseStudentPaste = () => {
+    if (!activeDept) return;
+    setErrorMsg(null);
+    const parsed = parseRawStudentText(rawPaste);
+    if (parsed.length === 0) {
+      setErrorMsg('No student rows detected. Enter Name, Email, Phone per line.');
+      return;
+    }
+    const generated = buildGeneratedStudentAccounts({
+      rawRows: parsed,
+      deptCode: activeDept.code,
+      semester: studentSemester,
+      section: studentSection,
+      usnPrefix: studentUsnPrefix || `4PS22${activeDept.code}`,
+      existingProfiles: allProfiles,
+      preferUploadedEmail,
+    });
+    setStagedStudents(generated);
+    setParseNotice(`Generated credentials for ${generated.length} students (${activeDept.code} Sem ${studentSemester} Sec ${studentSection}).`);
+  };
+
+  const handleEnrollStagedStudentsAdmin = async () => {
+    if (stagedStudents.length === 0 || !activeDept) return;
+    setErrorMsg(null);
+    setIsSubmitting(true);
+
+    const payloadStudents = stagedStudents
+      .filter((r) => r.generated_email.trim() && r.full_name.trim() && r.generated_password.trim())
+      .map((r) => ({
+        full_name: r.full_name.trim(),
+        email: r.generated_email.trim().toLowerCase(),
+        password: r.generated_password.trim(),
+        usn: r.usn.trim().toUpperCase(),
+        phone: r.phone.trim(),
+        personal_email: r.personal_email.trim().toLowerCase(),
+      }));
+
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      profiles: UserProfile[];
+      oneTimeCredentials: OneTimeCredentialRecord[];
+      errors?: string[];
+    }>({
+      action: 'create_students_batch',
+      departmentId: activeDept.id,
+      departmentName: activeDept.name,
+      institution: 'P.E.S. College of Engineering, Mandya',
+      semester: studentSemester,
+      section: studentSection.toUpperCase(),
+      students: payloadStudents,
+    });
+
+    if (error) {
+      setIsSubmitting(false);
+      setErrorMsg(error);
+      return;
+    }
+
+    const issued = data?.oneTimeCredentials || [];
+    if (issued.length > 0) {
+      setOneTimeStudentCreds((prev) => [...issued, ...prev]);
+    }
+    if (data?.errors?.length) {
+      setErrorMsg(data.errors.slice(0, 3).join(' | '));
+    }
+
+    (data?.profiles || []).forEach((p) => dbService.saveProfile(p));
+    await hydrateFromSupabase();
+    reloadAllData();
+    setIsSubmitting(false);
+    setStagedStudents([]);
+    setRawPaste('');
+    setUploadedFileName('');
+    setParseNotice(null);
+    showToast(`Created ${data?.profiles?.length || 0} student Supabase Auth login(s) in ${activeDept.code}.`);
+  };
+
+  const handleAddSingleStudentAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!singleName.trim() || !activeDept) return;
+    setErrorMsg(null);
+    setIsSubmitting(true);
+
+    const [generated] = buildGeneratedStudentAccounts({
+      rawRows: [
+        {
+          full_name: singleName.trim(),
+          personal_email: singleEmail.trim().toLowerCase(),
+          phone: singlePhone.trim(),
+          usn: singleStudentUsn.trim().toUpperCase(),
+        },
+      ],
+      deptCode: activeDept.code,
+      semester: studentSemester,
+      section: studentSection,
+      usnPrefix: studentUsnPrefix || `4PS22${activeDept.code}`,
+      existingProfiles: allProfiles,
+      preferUploadedEmail,
+    });
+
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      profiles: UserProfile[];
+      oneTimeCredentials: OneTimeCredentialRecord[];
+      errors?: string[];
+    }>({
+      action: 'create_students_batch',
+      departmentId: activeDept.id,
+      departmentName: activeDept.name,
+      institution: 'P.E.S. College of Engineering, Mandya',
+      semester: studentSemester,
+      section: studentSection.toUpperCase(),
+      students: [
+        {
+          full_name: generated.full_name,
+          email: generated.generated_email,
+          password: generated.generated_password,
+          usn: generated.usn,
+          phone: generated.phone,
+          personal_email: generated.personal_email,
+        },
+      ],
+    });
+
+    if (error || (data?.errors?.length && !(data?.profiles?.length))) {
+      setIsSubmitting(false);
+      setErrorMsg(error || data?.errors?.[0] || 'Failed to provision student account.');
+      return;
+    }
+
+    const issued = data?.oneTimeCredentials || [];
+    if (issued.length > 0) {
+      setOneTimeStudentCreds((prev) => [...issued, ...prev]);
+    }
+    (data?.profiles || []).forEach((p) => dbService.saveProfile(p));
+    await hydrateFromSupabase();
+    reloadAllData();
+    setIsSubmitting(false);
+    setSingleName('');
+    setSingleEmail('');
+    setSinglePhone('');
+    setSingleStudentUsn('');
+    showToast(
+      `Created Student Auth account: ${generated.generated_email} | One-Time Password: ${generated.generated_password}`
+    );
+  };
+
   const handleCopyCredentials = (staff: UserProfile) => {
+    const oneTime = oneTimeCredentials.find((c) => c.id === staff.id || c.email === staff.email);
     const text = `Role: ${staff.role === 'hod' ? 'HOD' : 'Teaching Faculty'}\nDepartment: ${
       staff.department
-    }\nLogin Email: ${staff.email}\nPassword: ${staff.access_password || '(User-set)'}`;
+    }\nLogin Email: ${staff.email}${
+      oneTime ? `\nTemporary Password: ${oneTime.temporary_password}` : '\nPassword: (Managed via Supabase Auth)'
+    }`;
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(staff.id);
     setTimeout(() => setCopiedId(null), 2000);
@@ -303,14 +565,38 @@ export const AdminStaffProvisioningPage: React.FC = () => {
           <div>
             <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-widest text-amber-400 mb-1.5">
               <Shield className="w-4 h-4 animate-pulse" />
-              <span>ADMIN GOVERNANCE // STAFF CREDENTIALS &amp; HOD APPOINTMENT</span>
+              <span>ADMIN GOVERNANCE // SUPABASE AUTH PROVISIONING</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-              Teaching Staff Provisioning &amp; HOD Finalization
+              Staff, HOD &amp; Student Auth Provisioning
             </h1>
             <p className="text-xs text-slate-300 mt-1 max-w-2xl leading-relaxed">
-              Step 1: Generate teaching staff Email IDs &amp; Passwords for any department. Step 2: Select a staff member and click <strong className="text-purple-300">Make HOD</strong> — once finalized, both the HOD and all teachers in that department receive active login credentials.
+              Generate login Email IDs &amp; Passwords stored directly in Supabase Authentication for Teaching Staff, appoint a Department HOD, or directly enroll Students.
             </p>
+          </div>
+          <div className="inline-flex bg-slate-950/90 p-1 rounded-2xl border border-slate-800 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setProvisionMode('staff')}
+              className={`px-4 py-2 rounded-xl transition-all ${
+                provisionMode === 'staff'
+                  ? 'bg-amber-500 text-slate-950 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Teaching Staff &amp; HOD ({deptStaff.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setProvisionMode('students')}
+              className={`px-4 py-2 rounded-xl transition-all ${
+                provisionMode === 'students'
+                  ? 'bg-cyan-500 text-slate-950 shadow-[0_0_12px_rgba(6,182,212,0.35)]'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Students ({deptStudents.length})
+            </button>
           </div>
         </div>
       </div>
@@ -333,7 +619,9 @@ export const AdminStaffProvisioningPage: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setSelectedDeptId(dept.id);
+                    setStudentUsnPrefix(`4PS22${dept.code}`);
                     setStagedStaff([]);
+                    setStagedStudents([]);
                     setRawPaste('');
                     setUploadedFileName('');
                     setParseNotice(null);
@@ -385,6 +673,228 @@ export const AdminStaffProvisioningPage: React.FC = () => {
         </div>
       )}
 
+      {provisionMode === 'students' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 cyber-glass rounded-2xl border border-cyan-500/30 p-6 space-y-4 text-xs h-fit">
+            <div className="flex items-center space-x-2 font-bold uppercase tracking-wider text-cyan-300 border-b border-slate-800 pb-3">
+              <KeyRound className="w-4 h-4 text-cyan-400" />
+              <span>Generate Student Logins ({activeDept?.code})</span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Semester</label>
+                <select
+                  value={studentSemester}
+                  onChange={(e) => setStudentSemester(e.target.value)}
+                  className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-cyan-200 font-bold"
+                >
+                  {['1', '2', '3', '4', '5', '6', '7', '8'].map((s) => (
+                    <option key={s} value={s}>Sem {s}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Section</label>
+                <select
+                  value={studentSection}
+                  onChange={(e) => setStudentSection(e.target.value)}
+                  className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-cyan-200 font-bold"
+                >
+                  {['A', 'B', 'C', 'D'].map((sec) => (
+                    <option key={sec} value={sec}>Sec {sec}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">USN Prefix</label>
+                <input
+                  type="text"
+                  value={studentUsnPrefix}
+                  onChange={(e) => setStudentUsnPrefix(e.target.value.toUpperCase())}
+                  className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white uppercase"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-950/80 border border-cyan-500/30 space-y-3">
+              <label className="flex flex-col items-center justify-center border-2 border-dashed border-cyan-500/40 hover:border-cyan-400 rounded-xl p-4 bg-slate-900/50 cursor-pointer text-center transition-all">
+                {isParsing ? <Loader2 className="w-6 h-6 text-cyan-400 animate-spin mb-1" /> : <FileSpreadsheet className="w-6 h-6 text-cyan-400 mb-1" />}
+                <span className="text-white font-bold">
+                  {uploadedFileName ? `Selected: ${uploadedFileName}` : 'Upload Excel / CSV / Word Student List'}
+                </span>
+                <input type="file" accept=".xlsx,.xls,.csv,.docx,.txt" onChange={handleStudentFileUpload} className="hidden" />
+              </label>
+
+              <textarea
+                rows={4}
+                value={rawPaste}
+                onChange={(e) => setRawPaste(e.target.value)}
+                placeholder={'Paste raw student list:\n1. Ananya Rao, ananya@gmail.com, 9845012345\n2. Rahul Verma, rahul@gmail.com, 9845098765'}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 text-[11px]"
+              />
+              <button
+                type="button"
+                onClick={handleParseStudentPaste}
+                className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold border border-cyan-500/30"
+              >
+                Parse &amp; Generate Student Credentials
+              </button>
+            </div>
+
+            <form onSubmit={handleAddSingleStudentAdmin} className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2.5">
+              <div className="font-bold text-slate-200 uppercase text-[11px]">Or Enroll Single Student Directly</div>
+              <input
+                type="text"
+                required
+                value={singleName}
+                onChange={(e) => setSingleName(e.target.value)}
+                placeholder="Student Full Name"
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={singleStudentUsn}
+                  onChange={(e) => setSingleStudentUsn(e.target.value.toUpperCase())}
+                  placeholder="USN (Optional)"
+                  className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-cyan-300 uppercase"
+                />
+                <input
+                  type="text"
+                  value={singlePhone}
+                  onChange={(e) => setSinglePhone(e.target.value)}
+                  placeholder="Contact Number"
+                  className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-slate-200"
+                />
+              </div>
+              <input
+                type="email"
+                value={singleEmail}
+                onChange={(e) => setSingleEmail(e.target.value)}
+                placeholder="Personal Email (Optional)"
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-slate-200"
+              />
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-slate-950 font-black disabled:opacity-50"
+              >
+                {isSubmitting ? 'CREATING AUTH ACCOUNT...' : 'CREATE STUDENT IN SUPABASE AUTH'}
+              </button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-7 space-y-4">
+            {stagedStudents.length > 0 && (
+              <div className="cyber-glass rounded-2xl border border-emerald-500/40 p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold text-emerald-300">
+                    Staged Students ({stagedStudents.length}) — Ready for Supabase Auth
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleEnrollStagedStudentsAdmin}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black disabled:opacity-50"
+                  >
+                    {isSubmitting ? 'CREATING ACCOUNTS...' : `CREATE ${stagedStudents.length} STUDENT LOGINS`}
+                  </button>
+                </div>
+                <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-800">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-950 text-slate-400 uppercase font-bold sticky top-0">
+                      <tr>
+                        <th className="p-2">USN</th>
+                        <th className="p-2">Name</th>
+                        <th className="p-2">Generated Email</th>
+                        <th className="p-2">Temp Password</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {stagedStudents.map((s) => (
+                        <tr key={s.id}>
+                          <td className="p-2 text-cyan-300 font-bold">{s.usn}</td>
+                          <td className="p-2 text-white">{s.full_name}</td>
+                          <td className="p-2 text-emerald-300">{s.generated_email}</td>
+                          <td className="p-2 text-amber-300 font-bold">{s.generated_password}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {oneTimeStudentCreds.length > 0 && (
+              <div className="cyber-glass rounded-2xl border border-emerald-500/40 p-5 bg-emerald-950/20 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-bold text-emerald-300">
+                    One-Time Student Credentials Created ({oneTimeStudentCreds.length})
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    Export now — temporary passwords are not stored in the database.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportCredentialsCsv({
+                      students: oneTimeStudentCreds,
+                      filename: `${activeDept?.code || 'DEPT'}_Student_OneTime_Credentials.csv`,
+                    })
+                  }
+                  className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 text-xs font-black"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export One-Time CSV</span>
+                </button>
+              </div>
+            )}
+
+            <div className="cyber-glass rounded-2xl border border-slate-800 p-6 space-y-3">
+              <h2 className="text-base font-bold text-white">
+                {activeDept?.code} Enrolled Students ({deptStudents.length})
+              </h2>
+              <div className="max-h-[460px] overflow-y-auto rounded-xl border border-slate-800">
+                <table className="w-full text-left text-xs text-slate-300">
+                  <thead className="bg-slate-950 text-[10px] uppercase font-bold text-slate-400 sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2.5">Student &amp; USN</th>
+                      <th className="px-3 py-2.5">Sem / Sec</th>
+                      <th className="px-3 py-2.5">Login Email</th>
+                      <th className="px-3 py-2.5">Auth Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {deptStudents.map((st) => (
+                      <tr key={st.id} className="hover:bg-slate-900/50">
+                        <td className="px-3 py-2">
+                          <div className="font-bold text-white">{st.full_name}</div>
+                          <div className="text-[10px] text-cyan-400">{st.usn || '—'}</div>
+                        </td>
+                        <td className="px-3 py-2">Sem {st.semester || '7'} • {st.section || 'A'}</td>
+                        <td className="px-3 py-2 text-emerald-300">{st.email}</td>
+                        <td className="px-3 py-2">
+                          {oneTimeStudentCreds.find((c) => c.id === st.id)?.temporary_password ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                              {oneTimeStudentCreds.find((c) => c.id === st.id)?.temporary_password}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-emerald-300">
+                              {st.user_id ? 'Supabase Auth' : 'Legacy Unlinked'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Staff Credential Generator */}
         <div className="lg:col-span-5 cyber-glass rounded-2xl border border-amber-500/30 p-6 space-y-5 text-xs h-fit">
@@ -620,6 +1130,45 @@ export const AdminStaffProvisioningPage: React.FC = () => {
             </div>
           )}
 
+          {/* One-Time Temporary Passwords Panel (In-Memory Only) */}
+          {oneTimeCredentials.length > 0 && (
+            <div className="cyber-glass rounded-2xl border border-emerald-500/40 p-5 space-y-3 bg-emerald-950/20">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/20 pb-2">
+                <div>
+                  <h3 className="text-sm font-bold text-emerald-300 flex items-center space-x-2">
+                    <KeyRound className="w-4 h-4" />
+                    <span>One-Time Credentials Created ({oneTimeCredentials.length})</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Passwords are NOT saved in the database or browser storage. Export or copy them now before leaving or refreshing.
+                  </p>
+                </div>
+                <div className="flex items-center space-x-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportStaffCredentialsCsv({
+                        staff: oneTimeCredentials,
+                        filename: `${activeDept?.code || 'DEPT'}_OneTime_Staff_Credentials.csv`,
+                      })
+                    }
+                    className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export One-Time CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOneTimeCredentials([])}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 font-bold"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Step 2: Department HOD Status & Credentials Table */}
           <div className="cyber-glass rounded-2xl border border-slate-800 p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
@@ -636,21 +1185,26 @@ export const AdminStaffProvisioningPage: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setShowPasswords((v) => !v)}
-                  className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-bold"
-                >
-                  {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{showPasswords ? 'Hide Passwords' : 'Show Passwords'}</span>
-                </button>
+                {oneTimeCredentials.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswords((v) => !v)}
+                    className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-bold"
+                  >
+                    {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showPasswords ? 'Hide Temp Passwords' : 'Show Temp Passwords'}</span>
+                  </button>
+                )}
                 {deptStaff.length > 0 && (
                   <button
                     type="button"
                     onClick={() =>
                       exportStaffCredentialsCsv({
-                        staff: deptStaff,
-                        filename: `${activeDept?.code || 'DEPT'}_Staff_HOD_Credentials.csv`,
+                        staff: deptStaff.map((s) => ({
+                          ...s,
+                          temporary_password: oneTimeCredentials.find((c) => c.id === s.id)?.temporary_password,
+                        })),
+                        filename: `${activeDept?.code || 'DEPT'}_Staff_HOD_Directory.csv`,
                       })
                     }
                     className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-500/40 font-bold"
@@ -752,13 +1306,23 @@ export const AdminStaffProvisioningPage: React.FC = () => {
                             )}
                           </td>
                           <td className="px-3 py-2.5 font-mono">
-                            {staff.access_password ? (
-                              <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-500/30 text-amber-300 font-bold text-[11px]">
-                                {showPasswords ? staff.access_password : '••••••••'}
-                              </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-500">Self-set</span>
-                            )}
+                            {(() => {
+                              const temp = oneTimeCredentials.find(
+                                (c) => c.id === staff.id || c.email === staff.email
+                              )?.temporary_password;
+                              if (temp) {
+                                return (
+                                  <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-500/30 text-amber-300 font-bold text-[11px]">
+                                    {showPasswords ? temp : '••••••••'}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="text-[10px] text-emerald-300/80">
+                                  {staff.user_id ? 'Supabase Auth' : 'Legacy Unlinked'}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="px-3 py-2.5">
                             {isReleased ? (
@@ -778,8 +1342,9 @@ export const AdminStaffProvisioningPage: React.FC = () => {
                               {!isHod && (
                                 <button
                                   type="button"
+                                  disabled={isSubmitting}
                                   onClick={() => handleFinalizeAsHod(staff)}
-                                  className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-black shadow-[0_0_10px_rgba(168,85,247,0.3)]"
+                                  className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-black shadow-[0_0_10px_rgba(168,85,247,0.3)] disabled:opacity-50"
                                   title="Appoint as Department HOD and unlock all teachers' credentials"
                                 >
                                   Make HOD
@@ -795,12 +1360,10 @@ export const AdminStaffProvisioningPage: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  dbService.deleteProfile(staff.id);
-                                  reloadAllData();
-                                }}
-                                className="p-1 text-slate-500 hover:text-rose-400"
-                                title="Delete staff member"
+                                disabled={isSubmitting}
+                                onClick={() => handleDeleteStaffMember(staff)}
+                                className="p-1 text-slate-500 hover:text-rose-400 disabled:opacity-40"
+                                title="Delete staff member from Auth and database"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -816,6 +1379,7 @@ export const AdminStaffProvisioningPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

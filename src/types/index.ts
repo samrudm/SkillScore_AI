@@ -32,6 +32,7 @@ export interface FacultyAcademicLinks {
 
 export interface UserProfile {
   id: string;
+  user_id?: string; // Genuine Supabase Auth UUID (auth.users.id)
   auth_user_id: string;
   full_name: string;
   email: string;
@@ -44,10 +45,10 @@ export interface UserProfile {
   usn?: string;
   phone?: string;
   personal_email?: string;
-  access_password?: string;
   provisioned_by_hod?: boolean;
   provisioned_by_admin?: boolean;
   credentials_released?: boolean;
+  is_active?: boolean;
   designation?: string;
   qualification?: string;
   experience_years?: number;
@@ -60,6 +61,25 @@ export interface UserProfile {
   research_papers?: ResearchPaper[];
   academic_links?: FacultyAcademicLinks;
   created_at: string;
+  updated_at?: string;
+}
+
+// One-time ephemeral credential structure kept strictly in React state after provisioning
+// Never stored in localStorage, sessionStorage, or PostgreSQL tables.
+export interface OneTimeCredentialRecord {
+  id: string;
+  full_name: string;
+  email: string;
+  temporary_password: string;
+  role: UserRole;
+  department: string;
+  designation?: string;
+  semester?: string;
+  section?: string;
+  usn?: string;
+  phone?: string;
+  personal_email?: string;
+  credentials_released?: boolean;
 }
 
 export interface Course {

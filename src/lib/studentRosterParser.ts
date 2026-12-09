@@ -517,7 +517,7 @@ export function exportCredentialsCsv(params: {
     semester?: string;
     section?: string;
     email: string;
-    access_password?: string;
+    temporary_password?: string;
     phone?: string;
     personal_email?: string;
   }>;
@@ -529,7 +529,7 @@ export function exportCredentialsCsv(params: {
     'Semester',
     'Section',
     'Login Email ID',
-    'Generated Password',
+    'Temporary Password (One-Time)',
     'Contact Number',
     'Personal Email',
   ];
@@ -543,7 +543,7 @@ export function exportCredentialsCsv(params: {
         s.semester || '',
         s.section || '',
         s.email,
-        s.access_password || '',
+        s.temporary_password || '(Managed by Supabase Auth)',
         s.phone || '',
         s.personal_email || '',
       ]
@@ -735,7 +735,17 @@ export async function parseUploadedStaffFile(params: {
 }
 
 export function exportStaffCredentialsCsv(params: {
-  staff: UserProfile[];
+  staff: Array<{
+    department: string;
+    full_name: string;
+    role: string;
+    designation?: string;
+    email: string;
+    temporary_password?: string;
+    phone?: string;
+    personal_email?: string;
+    credentials_released?: boolean;
+  }>;
   filename: string;
 }): void {
   const header = [
@@ -744,7 +754,7 @@ export function exportStaffCredentialsCsv(params: {
     'Role',
     'Designation',
     'Login Email ID',
-    'Generated Password',
+    'Temporary Password (One-Time)',
     'Contact Number',
     'Personal Email',
     'Credential Status',
@@ -759,7 +769,7 @@ export function exportStaffCredentialsCsv(params: {
         s.role === 'hod' ? 'HOD' : 'Teaching Faculty',
         s.designation || '',
         s.email,
-        s.access_password || '',
+        s.temporary_password || '(Managed by Supabase Auth)',
         s.phone || '',
         s.personal_email || '',
         s.credentials_released === false ? 'Pending HOD Finalization' : 'Active',
