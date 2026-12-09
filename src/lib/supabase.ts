@@ -30,18 +30,42 @@ import { SEEDED_CHALLENGES } from '../data/seededChallenges';
 import { generateDefaultChallengesForCourse } from '../data/courseChallenges';
 import { getVirtualLabsForCourse } from '../data/virtualLabsData';
 
-// Environment credentials
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+// Environment credentials (sanitize quotes/whitespace and support publishable alias)
+const cleanEnvVal = (val?: string) => (val || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
 
-export const isSupabaseConfigured = Boolean(
+const rawSupabaseUrl = cleanEnvVal(import.meta.env.VITE_SUPABASE_URL);
+const supabaseUrl =
+  rawSupabaseUrl && !rawSupabaseUrl.startsWith('http') && rawSupabaseUrl.includes('.supabase.')
+    ? `https://${rawSupabaseUrl}`
+    : rawSupabaseUrl;
+
+const supabaseAnonKey = cleanEnvVal(
+  import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+);
+
+const isValidSupabaseUrl = Boolean(
   supabaseUrl &&
-    supabaseAnonKey &&
     supabaseUrl.startsWith('http') &&
     !supabaseUrl.includes('your-project') &&
-    !supabaseUrl.includes('placeholder') &&
-    !supabaseAnonKey.includes('your-supabase-anon-key')
+    !supabaseUrl.includes('placeholder')
 );
+
+const isValidSupabaseKey = Boolean(
+  supabaseAnonKey &&
+    !supabaseAnonKey.includes('your-supabase-anon-key') &&
+    !supabaseAnonKey.includes('placeholder')
+);
+
+export const isSupabaseConfigured = Boolean(isValidSupabaseUrl && isValidSupabaseKey);
+
+export function getSupabaseConfigDiagnostics(): string {
+  const parts: string[] = [];
+  if (!supabaseUrl) parts.push('VITE_SUPABASE_URL is empty in build');
+  else if (!isValidSupabaseUrl) parts.push('VITE_SUPABASE_URL looks like a placeholder or invalid URL');
+  if (!supabaseAnonKey) parts.push('VITE_SUPABASE_ANON_KEY is empty in build');
+  else if (!isValidSupabaseKey) parts.push('VITE_SUPABASE_ANON_KEY looks like a placeholder');
+  return parts.join('; ');
+}
 
 // Live Supabase client (null when env credentials are blank/placeholders)
 export const supabase: SupabaseClient | null = isSupabaseConfigured

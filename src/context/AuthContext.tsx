@@ -5,6 +5,7 @@ import {
   dbService,
   supabase,
   isSupabaseConfigured,
+  getSupabaseConfigDiagnostics,
   hydrateFromSupabase,
   sanitizeProfile,
   clearSessionProfileCache,
@@ -209,10 +210,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (!isSupabaseConfigured || !supabase) {
+      const diag = getSupabaseConfigDiagnostics();
       return {
         success: false,
-        error:
-          'Supabase Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.',
+        error: `Supabase Authentication is not configured (${diag || 'missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY'}). After saving them in Render Environment, click Manual Deploy -> Clear build cache & deploy.`,
       };
     }
 
@@ -284,9 +285,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (!isSupabaseConfigured || !supabase) {
+      const diag = getSupabaseConfigDiagnostics();
       return {
         success: false,
-        error: 'Supabase Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.',
+        error: `Supabase Authentication is not configured (${diag || 'missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY'}). After saving them in Render Environment, click Manual Deploy -> Clear build cache & deploy.`,
       };
     }
 
