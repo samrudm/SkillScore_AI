@@ -554,6 +554,33 @@ export const AdminStaffProvisioningPage: React.FC = () => {
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  const handleResetUserPassword = async (target: UserProfile, targetType: 'staff' | 'student') => {
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+      oneTimeCredential: OneTimeCredentialRecord;
+    }>({
+      action: 'reset_user_password',
+      targetProfileId: target.id,
+    });
+    setIsSubmitting(false);
+
+    if (error || !data?.oneTimeCredential) {
+      setErrorMsg(error || 'Failed to issue a new temporary password.');
+      return;
+    }
+
+    const cred = data.oneTimeCredential;
+    if (targetType === 'staff') {
+      setOneTimeCredentials((prev) => [cred, ...prev.filter((c) => c.id !== cred.id)]);
+    } else {
+      setOneTimeStudentCreds((prev) => [cred, ...prev.filter((c) => c.id !== cred.id)]);
+    }
+    showToast(
+      `Issued new one-time password for ${cred.full_name} (${cred.email}): ${cred.temporary_password}`
+    );
+  };
+
   const pendingCount = deptStaff.filter((s) => s.credentials_released === false).length;
 
   return (
@@ -866,8 +893,10 @@ export const AdminStaffProvisioningPage: React.FC = () => {
                       <th className="px-3 py-2.5">Auth Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/80">
-                    {deptStudents.map((st) => (
+                    <tbody className="divide-y divide-slate-800/80">
+                    {deptStudents.map((st) => {
+                      const tempStud = oneTimeStudentCreds.find((c) => c.id === st.id);
+                      return (
                       <tr key={st.id} className="hover:bg-slate-900/50">
                         <td className="px-3 py-2">
                           <div className="font-bold text-white">{st.full_name}</div>
@@ -876,18 +905,32 @@ export const AdminStaffProvisioningPage: React.FC = () => {
                         <td className="px-3 py-2">Sem {st.semester || '7'} • {st.section || 'A'}</td>
                         <td className="px-3 py-2 text-emerald-300">{st.email}</td>
                         <td className="px-3 py-2">
-                          {oneTimeStudentCreds.find((c) => c.id === st.id)?.temporary_password ? (
-                            <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
-                              {oneTimeStudentCreds.find((c) => c.id === st.id)?.temporary_password}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-emerald-300">
-                              {st.user_id ? 'Supabase Auth' : 'Legacy Unlinked'}
-                            </span>
-                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            {tempStud?.temporary_password ? (
+                              <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-500/40 text-[10px] font-bold">
+                                {tempStud.temporary_password}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-emerald-300">
+                                {st.user_id ? 'Supabase Auth' : 'Legacy Unlinked'}
+                              </span>
+                            )}
+                            {st.user_id && (
+                              <button
+                                type="button"
+                                disabled={isSubmitting}
+                                onClick={() => handleResetUserPassword(st, 'student')}
+                                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-amber-950 text-amber-300 border border-amber-500/30 text-[10px] font-bold disabled:opacity-50"
+                                title="Issue a new one-time temporary password in Supabase Auth"
+                              >
+                                Reset PWD
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
-                    ))}
+                    );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1358,6 +1401,17 @@ export const AdminStaffProvisioningPage: React.FC = () => {
                               >
                                 {copiedId === staff.id ? 'Copied' : 'Copy'}
                               </button>
+                              {staff.user_id && (
+                                <button
+                                  type="button"
+                                  disabled={isSubmitting}
+                                  onClick={() => handleResetUserPassword(staff, 'staff')}
+                                  className="px-2 py-1 rounded bg-slate-800 hover:bg-amber-950 text-amber-300 border border-amber-500/30 text-[10px] font-bold disabled:opacity-40"
+                                  title="Issue a new one-time password in Supabase Auth"
+                                >
+                                  Reset PWD
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={isSubmitting}

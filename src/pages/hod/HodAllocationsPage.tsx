@@ -1449,6 +1449,39 @@ export const HodAllocationsPage: React.FC = () => {
                                   <span>{copiedId === st.id ? 'Copied' : 'Copy'}</span>
                                 </button>
                               )}
+                              {st.profileId && (
+                                <button
+                                  type="button"
+                                  disabled={isProvisioning}
+                                  onClick={async () => {
+                                    setErrorMsg(null);
+                                    setIsProvisioning(true);
+                                    const { data, error } = await invokeAdminProvisionEdgeFunction<{
+                                      oneTimeCredential: OneTimeCredentialRecord;
+                                    }>({
+                                      action: 'reset_user_password',
+                                      targetProfileId: st.profileId,
+                                    });
+                                    setIsProvisioning(false);
+                                    if (error || !data?.oneTimeCredential) {
+                                      setErrorMsg(error || 'Failed to reset student password.');
+                                      return;
+                                    }
+                                    const cred = data.oneTimeCredential;
+                                    setOneTimeStudentCredentials((prev) => [
+                                      cred,
+                                      ...prev.filter((c) => c.id !== cred.id),
+                                    ]);
+                                    showNotice(
+                                      `Issued new one-time password for ${cred.full_name} (${cred.email}): ${cred.temporary_password}`
+                                    );
+                                  }}
+                                  className="px-2 py-1 rounded bg-slate-800 hover:bg-amber-950 text-amber-300 border border-amber-500/30 text-[10px] font-bold disabled:opacity-40"
+                                  title="Issue a new one-time temporary password in Supabase Auth"
+                                >
+                                  Reset PWD
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={isProvisioning}

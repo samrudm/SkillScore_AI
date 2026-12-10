@@ -564,6 +564,84 @@ Deno.serve(async (req: Request) => {
     }
 
     // -------------------------------------------------------------------------
+    // ACTION: reset_user_password (Admin for institution staff/students; HOD for own-dept students)
+    // Issues a fresh one-time password directly via Supabase Auth Admin API.
+    // Never stores plaintext password in profiles or logs.
+    // -------------------------------------------------------------------------
+    if (action === 'reset_user_password') {
+      const { targetProfileId } = payload;
+      if (!targetProfileId) {
+        return jsonResponse({ error: 'targetProfileId is required.' }, 400);
+      }
+
+      const { data: targetProfile, error: findErr } = await adminClient
+        .from('profiles')
+        .select('*')
+        .eq('id', targetProfileId)
+        .maybeSingle();
+
+      if (findErr || !targetProfile) {
+        return jsonResponse({ error: 'Target user profile not found.' }, 404);
+      }
+
+      if (!targetProfile.user_id) {
+        return jsonResponse({ error: 'This legacy profile is not linked to Supabase Auth yet. Run Migrate Legacy Auth first.' }, 400);
+      }
+
+      if (callerProfile.role === 'hod') {
+        if (
+          targetProfile.role !== 'student' ||
+          !sameDept(
+            callerProfile.department,
+            callerProfile.department_id,
+            targetProfile.department,
+            targetProfile.department_id
+          )
+        ) {
+          return jsonResponse({ error: 'Forbidden: HOD can only reset passwords for students in their own department.' }, 403);
+        }
+      } else if (callerProfile.role !== 'admin') {
+        return jsonResponse({ error: 'Forbidden: only Admin or Department HOD can reset user passwords.' }, 403);
+      }
+
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+      let suffix = '';
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      for (const b of bytes) {
+        suffix += chars[b % chars.length];
+      }
+      const newTempPassword = `Pes@${suffix}9`;
+
+      const { error: updErr } = await adminClient.auth.admin.updateUserById(targetProfile.user_id, {
+        password: newTempPassword,
+      });
+
+      if (updErr) {
+        return jsonResponse({ error: `Failed to update Supabase Auth password: ${updErr.message}` }, 500);
+      }
+
+      return jsonResponse({
+        success: true,
+        oneTimeCredential: {
+          id: targetProfile.id,
+          full_name: targetProfile.full_name,
+          email: targetProfile.email,
+          temporary_password: newTempPassword,
+          role: targetProfile.role,
+          department: targetProfile.department,
+          designation: targetProfile.designation,
+          semester: targetProfile.semester,
+          section: targetProfile.section,
+          usn: targetProfile.usn,
+          phone: targetProfile.phone,
+          personal_email: targetProfile.personal_email,
+          credentials_released: targetProfile.credentials_released,
+        },
+      });
+    }
+
+    // -------------------------------------------------------------------------
     // ACTION: migrate_legacy_profiles (Admin only, server-side only)
     // Never exposes plaintext access_password values to frontend callers.
     // -------------------------------------------------------------------------
